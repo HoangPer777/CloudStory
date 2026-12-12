@@ -57,6 +57,37 @@ class GenerationApiTests(unittest.TestCase):
         self.assertEqual(response.json()['panel_sequence'], 3)
         create.assert_called_once_with('c6a3e4c0-734b-4d65-ae1a-99e0a2ba639a', 3, 'unit-panel-1')
 
+    def test_dialogue_panel_endpoint_queues_opt_in_generation(self):
+        request = {'id': 'a1f4b78a-20d3-4774-a744-9e55b67c1b9f',
+                   'workflow_id': 'generation-panel-test', 'status': 'PENDING'}
+        with patch.object(api_module.repo, 'get', return_value={'provider': 'live'}), \
+             patch.object(api_module, 'settings', api_module.settings.__class__(
+                 **{**api_module.settings.__dict__, 'live_enabled': True})), \
+             patch.object(api_module.repo, 'create_panel_generation',
+                          return_value={'existing': False, 'request': request}) as create, \
+             TestClient(app) as client:
+            response = client.post(
+                '/api/v1/episodes/c6a3e4c0-734b-4d65-ae1a-99e0a2ba639a/panels/3/generate-with-dialogue',
+                auth=('owner', api_module.settings.review_token),
+                headers={'Idempotency-Key': 'unit-dialogue-panel'}, json={'confirm_live': True})
+        self.assertEqual(response.status_code, 202)
+        self.assertTrue(response.json()['dialogue_in_image'])
+        create.assert_called_once_with('c6a3e4c0-734b-4d65-ae1a-99e0a2ba639a', 3,
+                                       'dialogue:unit-dialogue-panel', include_dialogue=True)
+
+    def test_dialogue_panel_endpoint_requires_live_confirmation(self):
+        with patch.object(api_module.repo, 'get', return_value={'provider': 'live'}), \
+             patch.object(api_module, 'settings', api_module.settings.__class__(
+                 **{**api_module.settings.__dict__, 'live_enabled': True})), \
+             patch.object(api_module.repo, 'create_panel_generation') as create, \
+             TestClient(app) as client:
+            response = client.post(
+                '/api/v1/episodes/c6a3e4c0-734b-4d65-ae1a-99e0a2ba639a/panels/3/generate-with-dialogue',
+                auth=('owner', api_module.settings.review_token),
+                headers={'Idempotency-Key': 'unit-dialogue-unconfirmed'}, json={})
+        self.assertEqual(response.status_code, 400)
+        create.assert_not_called()
+
     def test_daily_idempotency_namespace_is_reserved(self):
         with TestClient(app) as client:
             response = client.post('/api/v1/stories/generate', auth=('owner', api_module.settings.review_token),

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -50,6 +52,13 @@ class OpenRouterClient:
         self.timeout_seconds = timeout_seconds
         if not self._api_key:
             raise OpenRouterError("OPENROUTER_API_KEY is not configured")
+        if self._live and os.environ.get("CLOUDSTORY_REQUIRE_OPENROUTER_KEY_FINGERPRINT") == "1":
+            expected = os.environ.get("CLOUDSTORY_OPENROUTER_API_KEY_SHA256", "").lower()
+            actual = hashlib.sha256(self._api_key.encode("utf-8")).hexdigest()
+            if len(expected) != 64 or not hmac.compare_digest(expected, actual):
+                raise OpenRouterError(
+                    "Live request blocked: OpenRouter key does not match the verified project .env key"
+                )
 
     def generate_story(self, system_prompt: str, user_prompt: str) -> ProviderResult:
         payload = {

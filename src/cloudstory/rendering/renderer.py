@@ -44,7 +44,12 @@ def layout(text, font_path):
     return font, lines
 
 
-def render(raw, dialogue, font_path):
+def render(raw, dialogue, font_path, *, dialogue_in_image=False):
+    if dialogue_in_image:
+        source = png_image(raw)  # Validate without resizing or duplicating the model-rendered text.
+        return raw, {'dialogue': dialogue, 'text': '\n'.join(line['text'] for line in dialogue),
+                     'font_sha256': None, 'renderer_version': 'image-dialogue/v1',
+                     'width': source.width, 'height': source.height}
     text = '\n'.join(line['text'] for line in dialogue)
     font, lines = layout(text, font_path)
     source = png_image(raw)

@@ -102,6 +102,8 @@ services:
     environment:
       <<: *foundation-runtime
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY-}
+      CLOUDSTORY_OPENROUTER_API_KEY_SHA256: ${CLOUDSTORY_OPENROUTER_API_KEY_SHA256-}
+      CLOUDSTORY_REQUIRE_OPENROUTER_KEY_FINGERPRINT: "1"
     volumes:
       - ./src:/app/src:ro
       - ./docs/Cot_truyen.md:/app/canon/Cot_truyen.md:ro

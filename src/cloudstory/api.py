@@ -114,6 +114,10 @@ class GeneratePanelBatch(BaseModel):
     confirm_live: bool = False
 
 
+class GeneratePanelWithDialogue(BaseModel):
+    confirm_live: bool = False
+
+
 class ReleaseLiveSlot(BaseModel):
     episode_id: uuid.UUID
     confirm_abandon: Literal[True]
@@ -196,6 +200,33 @@ def generate_panel(eid: uuid.UUID, sequence: int,
     return {'episode_id': str(eid), 'panel_sequence': sequence, 'request_id': str(request['id']),
             'workflow_id': request['workflow_id'], 'status': request['status'],
             'review_url': '/review/' + str(eid)}
+
+
+@app.post('/api/v1/episodes/{eid}/panels/{sequence}/generate-with-dialogue', status_code=202)
+def generate_panel_with_dialogue(
+        eid: uuid.UUID, sequence: int, body: GeneratePanelWithDialogue,
+        idempotency_key: Annotated[str, Header(min_length=1, max_length=128)]):
+    if idempotency_key.startswith(('daily:', 'batch:', 'dialogue:')):
+        raise HTTPException(400, 'This idempotency namespace is reserved')
+    try:
+        episode = repo.get(str(eid))
+        if episode['provider'] == 'live':
+            if not settings.live_enabled:
+                raise HTTPException(403, 'Live generation disabled; explicit owner authorization required')
+            if not body.confirm_live:
+                raise HTTPException(400, 'Explicit confirmation is required for live image generation')
+        result = repo.create_panel_generation(str(eid), sequence, 'dialogue:' + idempotency_key,
+                                              include_dialogue=True)
+    except Conflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    if result['existing']:
+        return JSONResponse({'episode_id': str(eid), 'panel_sequence': sequence, 'status': 'COMPLETE',
+                             'artifact_url': f'/episodes/{eid}/artifacts/{result["artifact"]["kind"]}'},
+                            status_code=200)
+    request = result['request']
+    return {'episode_id': str(eid), 'panel_sequence': sequence, 'request_id': str(request['id']),
+            'workflow_id': request['workflow_id'], 'status': request['status'],
+            'review_url': '/review/' + str(eid), 'dialogue_in_image': True}
 
 
 @app.get('/episodes/{eid}')

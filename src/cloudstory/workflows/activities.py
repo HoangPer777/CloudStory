@@ -40,7 +40,9 @@ def process_generation_request(request_id: str) -> str:
         return 'UNKNOWN'
     action = 'story' if request['kind'] == 'story' else (
         'anchor' if request['panel_sequence'] == 1 else f"panel_{request['panel_sequence']:02d}")
-    status = pipeline_step(str(request['episode_id']), repo, settings, requested_action=action)
+    include_dialogue = str(request.get('idempotency_key', '')).startswith('dialogue:')
+    status = pipeline_step(str(request['episode_id']), repo, settings, requested_action=action,
+                           dialogue_in_image=include_dialogue)
     row = repo.get(str(request['episode_id']))
     wanted = 'story' if action == 'story' else action
     if any(a['kind'] == wanted and a['revision'] == row['revision'] for a in row['artifacts']):
@@ -89,7 +91,7 @@ def finish_daily_episode(eid: str) -> str:
     return 'REVIEW_READY'
 
 
-def pipeline_step(eid, repo, settings, client=None, requested_action=None):
+def pipeline_step(eid, repo, settings, client=None, requested_action=None, dialogue_in_image=False):
     import io
     import json
     import math
@@ -156,6 +158,7 @@ def pipeline_step(eid, repo, settings, client=None, requested_action=None):
             prompt = build_panel_image_prompt(
                 story['title'], panel,
                 story_theme=story.get('theme', ''), story_summary=story.get('summary', ''),
+                dialogue_in_image=dialogue_in_image,
             )
             ref_blob = artifacts['reference']['content']['blob']
             store.read(eid, ref_blob)  # Verify approved reference bytes before side effect.
@@ -171,6 +174,7 @@ def pipeline_step(eid, repo, settings, client=None, requested_action=None):
             store.receipt(eid, action, receipt(result, blob, prompt, context['sha256']))
             png_image(result.content)
             content = {'blob': blob, 'panel': panel_number, 'model': IMAGE_MODEL, 'provider': ep['provider'],
+                       'dialogue_in_image': dialogue_in_image,
                        'story_sha256': artifacts['story']['sha256'], 'reference_sha256': ref_blob['sha256'],
                        'prompt_sha256': sha256(prompt.encode()), 'context_sha256': context['sha256'],
                        'request_id': result.request_id}
@@ -184,7 +188,9 @@ def pipeline_step(eid, repo, settings, client=None, requested_action=None):
             for number, panel in enumerate(story['panels'], 1):
                 source = artifacts['anchor' if number == 1 else f'panel_{number:02d}']['content']['blob']
                 raw = store.read(eid, source)
-                rendered, metadata = render(raw, panel['dialogue'], settings.font_path)
+                source_artifact = artifacts['anchor' if number == 1 else f'panel_{number:02d}']['content']
+                rendered, metadata = render(raw, panel['dialogue'], settings.font_path,
+                                            dialogue_in_image=bool(source_artifact.get('dialogue_in_image')))
                 blob = store.put(eid, f'render_{number:02d}', rendered)
                 outputs[f'render_{number:02d}'] = {'blob': blob, 'raw': source, **metadata}
                 panels.append({'sequence': number, 'raw': source, 'rendered': blob, 'text': metadata['text'],

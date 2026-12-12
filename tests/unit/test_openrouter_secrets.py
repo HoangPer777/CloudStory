@@ -1,3 +1,4 @@
+import hashlib
 import os
 import unittest
 from pathlib import Path
@@ -40,6 +41,36 @@ class OpenRouterSecretTests(unittest.TestCase):
                 OpenRouterClient()
 
         self.assertNotIn("sensitive path detail", str(caught.exception))
+
+    def test_live_worker_requires_a_project_key_fingerprint(self):
+        with patch.dict(os.environ, {
+            "OPENROUTER_API_KEY": "unit-secret-key",
+            "CLOUDSTORY_REQUIRE_OPENROUTER_KEY_FINGERPRINT": "1",
+        }, clear=True):
+            with self.assertRaisesRegex(OpenRouterError, "does not match the verified project .env key") as caught:
+                OpenRouterClient(live=True)
+
+        self.assertNotIn("unit-secret-key", str(caught.exception))
+
+    def test_live_worker_blocks_key_that_differs_from_project_fingerprint(self):
+        with patch.dict(os.environ, {
+            "OPENROUTER_API_KEY": "stale-unit-key",
+            "CLOUDSTORY_REQUIRE_OPENROUTER_KEY_FINGERPRINT": "1",
+            "CLOUDSTORY_OPENROUTER_API_KEY_SHA256": hashlib.sha256(b"project-unit-key").hexdigest(),
+        }, clear=True):
+            with self.assertRaisesRegex(OpenRouterError, "does not match the verified project .env key"):
+                OpenRouterClient(live=True)
+
+    def test_live_worker_accepts_matching_project_key_fingerprint(self):
+        key = "project-unit-key"
+        with patch.dict(os.environ, {
+            "OPENROUTER_API_KEY": key,
+            "CLOUDSTORY_REQUIRE_OPENROUTER_KEY_FINGERPRINT": "1",
+            "CLOUDSTORY_OPENROUTER_API_KEY_SHA256": hashlib.sha256(key.encode()).hexdigest(),
+        }, clear=True):
+            client = OpenRouterClient(live=True)
+
+        self.assertEqual(client._api_key, key)
 
 
 if __name__ == "__main__":
