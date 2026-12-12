@@ -293,16 +293,25 @@ class Repository:
             kind = 'anchor' if sequence == 1 else f'panel_{sequence:02d}'
             previous_key = c.execute('SELECT * FROM generation_requests WHERE idempotency_key=%s', (key,)).fetchone()
             if previous_key:
-                if previous_key['episode_id'] != eid or previous_key['kind'] != 'panel' or previous_key['panel_sequence'] != sequence:
+                previous_dialogue = str(previous_key['idempotency_key']).startswith('dialogue:')
+                if (str(previous_key['episode_id']) != str(eid) or previous_key['kind'] != 'panel' or
+                        previous_key['panel_sequence'] != sequence or previous_dialogue != include_dialogue):
                     raise Conflict('Idempotency key already belongs to another generation request')
                 return {'existing': False, 'request': previous_key}
             artifact = c.execute('SELECT * FROM artifacts WHERE episode_id=%s AND kind=%s AND revision=%s',
                                  (eid, kind, rev)).fetchone()
             if artifact:
+                artifact_dialogue = bool(artifact['content'].get('dialogue_in_image'))
+                if artifact_dialogue != include_dialogue:
+                    raise Conflict('A panel artifact already exists in the other dialogue mode')
                 return {'existing': True, 'artifact': artifact}
-            if not c.execute('SELECT 1 FROM artifacts WHERE episode_id=%s AND kind=\'story\' AND revision=%s',
-                             (eid, rev)).fetchone():
+            story_artifact = c.execute('SELECT content FROM artifacts WHERE episode_id=%s AND kind=\'story\' AND revision=%s',
+                                       (eid, rev)).fetchone()
+            if not story_artifact:
                 raise Conflict('Generate the story before requesting a panel')
+            story_panel = story_artifact['content']['panels'][sequence - 1]
+            if include_dialogue and not story_panel.get('dialogue'):
+                raise Conflict('This panel has no approved dialogue to render')
             def approved(approval_kind, artifact_kind):
                 artifact = c.execute('SELECT sha256 FROM artifacts WHERE episode_id=%s AND kind=%s AND revision=%s',
                                      (eid, artifact_kind, rev)).fetchone()
@@ -322,6 +331,9 @@ class Repository:
             previous_panel = c.execute("SELECT * FROM generation_requests WHERE episode_id=%s AND kind='panel' AND panel_sequence=%s",
                                        (eid, sequence)).fetchone()
             if previous_panel:
+                previous_dialogue = str(previous_panel['idempotency_key']).startswith('dialogue:')
+                if previous_dialogue != include_dialogue:
+                    raise Conflict('A generation request already exists for this panel in the other dialogue mode')
                 return {'existing': False, 'request': previous_panel}
             request_id = str(uuid.uuid4())
             workflow_id = f'generation-panel-{eid}-{sequence:02d}'
