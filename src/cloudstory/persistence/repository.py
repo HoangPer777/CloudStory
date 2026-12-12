@@ -272,9 +272,11 @@ class Repository:
         with connect(self.url) as c:
             c.execute('UPDATE generation_requests SET status=%s,error=%s WHERE id=%s', (status, error, request_id))
 
-    def create_panel_generation(self, eid, sequence, key):
+    def create_panel_generation(self, eid, sequence, key, include_dialogue=False):
         if type(sequence) is not int or not 1 <= sequence <= 5:
             raise Conflict('Panel sequence must be from 1 through 5')
+        if type(include_dialogue) is not bool:
+            raise Conflict('Invalid panel text mode')
         with connect(self.url) as c:
             ep = c.execute('SELECT * FROM episodes WHERE id=%s FOR UPDATE', (eid,)).fetchone()
             if ep is None:
