@@ -1,0 +1,28 @@
+# Local plaintext credentials; this is not encryption or backup protection.
+.env
+.env.*
+!.env.example
+/.secrets/
+/.opencode/
+/docs/
+/.playwright-mcp/
+/assets/references/
+/PhanVanHoang_0335059497.md
+
+# Python environments and generated caches.
+.venv/
+venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local run artifacts, state, logs, and databases. Keep generated previews off GitHub.
+/artifacts/preview/
+/artifacts/local/
+*.log
+*.db
+*.sqlite
+*.sqlite3

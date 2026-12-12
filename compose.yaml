@@ -1,0 +1,174 @@
+services:
+  preview:
+    profiles: [preview]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: cloudstory-preview:local
+    working_dir: /app
+    environment:
+      # Loaded from the local .env; never print `docker compose config` output.
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY-}
+    volumes:
+      - type: bind
+        source: ./src
+        target: /app/src
+        read_only: true
+      - type: bind
+        source: ./tests
+        target: /app/tests
+        read_only: true
+      - type: bind
+        source: ./assets/references/may-character-sheet.png
+        target: /app/references/may-character-sheet.png
+        read_only: true
+      - type: bind
+        source: ./artifacts/preview
+        target: /app/artifacts/preview
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+
+  foundation-db:
+    image: postgres:17.7
+    environment:
+      POSTGRES_USER: cloudstory_owner
+      POSTGRES_DB: cloudstory
+      POSTGRES_PASSWORD: ${CLOUDSTORY_DB_PASSWORD:?Set CLOUDSTORY_DB_PASSWORD in .env}
+    volumes:
+      - foundation-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cloudstory_owner -d cloudstory"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  foundation-temporal:
+    image: temporalio/temporal:1.10.1@sha256:b228dadf9cdb6c7c02a1394b89dd76f827aac9760e458fce42f0899a10141225
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--db-filename", "/home/temporal/dev.db", "--ui-port", "8233"]
+    volumes:
+      - foundation-temporal:/home/temporal
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  foundation-migrate:
+    image: cloudstory-foundation:local
+    entrypoint: ["python", "-B", "-c", "from cloudstory.persistence.database import migrate; migrate()"]
+    environment:
+      CLOUDSTORY_MIGRATION_URL: postgresql://cloudstory_owner:${CLOUDSTORY_DB_PASSWORD:?Set CLOUDSTORY_DB_PASSWORD in .env}@foundation-db:5432/cloudstory
+      CLOUDSTORY_DB_PASSWORD: ${CLOUDSTORY_DB_PASSWORD:?Set CLOUDSTORY_DB_PASSWORD in .env}
+    volumes:
+      - ./migrations:/app/migrations:ro
+      - ./src:/app/src:ro
+    depends_on:
+      foundation-db:
+        condition: service_healthy
+
+  foundation-api:
+    image: cloudstory-foundation:local
+    build: .
+    entrypoint: ["python", "-B", "-m", "uvicorn", "cloudstory.api:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./src:/app/src:ro
+      - ./docs/Cot_truyen.md:/app/canon/Cot_truyen.md:ro
+      - ./docs/story_style.md:/app/canon/story_style.md:ro
+      - foundation-media:/app/media:ro
+    environment: &foundation-runtime
+      CLOUDSTORY_DATABASE_URL: postgresql://cloudstory_app:${CLOUDSTORY_DB_PASSWORD:?Set CLOUDSTORY_DB_PASSWORD in .env}@foundation-db:5432/cloudstory
+      CLOUDSTORY_REVIEW_TOKEN: ${CLOUDSTORY_REVIEW_TOKEN:?Set CLOUDSTORY_REVIEW_TOKEN in .env}
+      TEMPORAL_ADDRESS: foundation-temporal:7233
+      CLOUDSTORY_ENABLE_LIVE: ${CLOUDSTORY_ENABLE_LIVE-}
+    depends_on:
+      foundation-migrate:
+        condition: service_completed_successfully
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  foundation-worker:
+    image: cloudstory-foundation:local
+    entrypoint: ["python", "-B", "-m", "cloudstory.workflows.worker"]
+    environment:
+      <<: *foundation-runtime
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY-}
+    volumes:
+      - ./src:/app/src:ro
+      - ./docs/Cot_truyen.md:/app/canon/Cot_truyen.md:ro
+      - ./docs/story_style.md:/app/canon/story_style.md:ro
+      - ./assets/references/may-character-sheet.png:/app/references/may-character-sheet.png:ro
+      - ./assets/fonts:/app/fonts:ro
+      - foundation-media:/app/media
+    depends_on:
+      foundation-migrate:
+        condition: service_completed_successfully
+      foundation-temporal:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  foundation-test-db:
+    image: postgres:17.7
+    profiles: [foundation-tests]
+    environment:
+      POSTGRES_USER: cloudstory_owner
+      POSTGRES_DB: cloudstory_test
+      POSTGRES_PASSWORD: ${CLOUDSTORY_DB_PASSWORD:?Set CLOUDSTORY_DB_PASSWORD in .env}
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cloudstory_owner -d cloudstory_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  foundation-test-migrate:
+    image: cloudstory-foundation:local
+    profiles: [foundation-tests]
+    entrypoint: ["python", "-B", "-c", "from cloudstory.persistence.database import migrate; migrate()"]
+    environment:
+      CLOUDSTORY_MIGRATION_URL: postgresql://cloudstory_owner:${CLOUDSTORY_DB_PASSWORD:?Set CLOUDSTORY_DB_PASSWORD in .env}@foundation-test-db:5432/cloudstory_test
+      CLOUDSTORY_DB_PASSWORD: ${CLOUDSTORY_DB_PASSWORD:?Set CLOUDSTORY_DB_PASSWORD in .env}
+    volumes:
+      - ./migrations:/app/migrations:ro
+      - ./src:/app/src:ro
+    depends_on:
+      foundation-test-db:
+        condition: service_healthy
+
+  foundation-test:
+    image: cloudstory-foundation:local
+    profiles: [foundation-tests]
+    entrypoint: ["python", "-B", "-m", "unittest", "discover", "-s", "/app/tests/integration", "-p", "test_workflow_foundation.py", "-v"]
+    environment:
+      CLOUDSTORY_DATABASE_URL: postgresql://cloudstory_app:${CLOUDSTORY_DB_PASSWORD:?Set CLOUDSTORY_DB_PASSWORD in .env}@foundation-test-db:5432/cloudstory_test
+      CLOUDSTORY_REVIEW_TOKEN: ${CLOUDSTORY_REVIEW_TOKEN:?Set CLOUDSTORY_REVIEW_TOKEN in .env}
+      TEMPORAL_ADDRESS: foundation-temporal:7233
+      CLOUDSTORY_MEDIA_ROOT: /tmp/cloudstory-test-media
+    volumes:
+      - ./src:/app/src:ro
+      - ./tests:/app/tests:ro
+      - ./docs/Cot_truyen.md:/app/canon/Cot_truyen.md:ro
+      - ./docs/story_style.md:/app/canon/story_style.md:ro
+      - ./assets/references/may-character-sheet.png:/app/references/may-character-sheet.png:ro
+      - ./assets/fonts:/app/fonts:ro
+    depends_on:
+      foundation-test-migrate:
+        condition: service_completed_successfully
+      foundation-temporal:
+        condition: service_healthy
+
+volumes:
+  foundation-pg:
+  foundation-temporal:
+  foundation-media:

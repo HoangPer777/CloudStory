@@ -1,0 +1,64 @@
+import os
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault('CLOUDSTORY_DATABASE_URL', 'postgresql://test:test@127.0.0.1/cloudstory_test')
+os.environ.setdefault('CLOUDSTORY_REVIEW_TOKEN', 'test-only-review-token-at-least-32')
+
+from fastapi.testclient import TestClient
+from cloudstory.api import app
+import cloudstory.api as api_module
+
+
+class GenerationApiTests(unittest.TestCase):
+    def test_story_endpoint_returns_async_mock_request(self):
+        episode = {'id': 'c6a3e4c0-734b-4d65-ae1a-99e0a2ba639a', 'provider': 'pipeline_mock', 'status': 'QUEUED'}
+        request = {'id': 'b883bc42-6b07-47e7-84e8-09f4aa0ec80b', 'workflow_id': 'generation-story-test', 'status': 'PENDING'}
+        with patch.object(api_module.repo, 'create_generation_story', return_value=episode) as create, \
+             patch.object(api_module.repo, 'story_generation_request', return_value=request), \
+             TestClient(app) as client:
+            response = client.post('/api/v1/stories/generate', auth=('owner', api_module.settings.review_token),
+                                   headers={'Idempotency-Key': 'unit-story-1'}, json={'theme': 'Một ngày nhiều mây'})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json()['request_id'], request['id'])
+        self.assertEqual(response.json()['provider'], 'mock')
+        create.assert_called_once()
+
+    def test_story_endpoint_can_create_live_request_when_enabled(self):
+        episode = {'id': 'c6a3e4c0-734b-4d65-ae1a-99e0a2ba639a', 'provider': 'live', 'status': 'QUEUED'}
+        request = {'id': 'b883bc42-6b07-47e7-84e8-09f4aa0ec80b', 'workflow_id': 'generation-story-live', 'status': 'PENDING'}
+        with patch.object(api_module, 'settings', api_module.settings.__class__(
+                **{**api_module.settings.__dict__, 'live_enabled': True})), \
+             patch.object(api_module.repo, 'create_generation_story', return_value=episode) as create, \
+             patch.object(api_module.repo, 'story_generation_request', return_value=request), \
+             TestClient(app) as client:
+            response = client.post('/api/v1/stories/generate', auth=('owner', api_module.settings.review_token),
+                                   headers={'Idempotency-Key': 'unit-live-story'},
+                                   json={'theme': 'Một ngày nhiều mây', 'mode': 'live'})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json()['provider'], 'live')
+        create.assert_called_once_with('unit-live-story', 'Một ngày nhiều mây', api_module.settings.canon_root, 'live')
+
+    def test_story_endpoint_rejects_live_when_disabled(self):
+        with TestClient(app) as client:
+            response = client.post('/api/v1/stories/generate', auth=('owner', api_module.settings.review_token),
+                                   headers={'Idempotency-Key': 'unit-live-disabled'},
+                                   json={'theme': 'Test', 'mode': 'live'})
+        self.assertEqual(response.status_code, 403)
+
+    def test_panel_endpoint_uses_idempotency_key_and_sequence(self):
+        request = {'id': 'a1f4b78a-20d3-4774-a744-9e55b67c1b9f', 'workflow_id': 'generation-panel-test', 'status': 'PENDING'}
+        with patch.object(api_module.repo, 'create_panel_generation', return_value={'existing': False, 'request': request}) as create, \
+             TestClient(app) as client:
+            response = client.post('/api/v1/episodes/c6a3e4c0-734b-4d65-ae1a-99e0a2ba639a/panels/3/generate',
+                                   auth=('owner', api_module.settings.review_token),
+                                   headers={'Idempotency-Key': 'unit-panel-1'})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json()['panel_sequence'], 3)
+        create.assert_called_once_with('c6a3e4c0-734b-4d65-ae1a-99e0a2ba639a', 3, 'unit-panel-1')
+
+    def test_daily_idempotency_namespace_is_reserved(self):
+        with TestClient(app) as client:
+            response = client.post('/api/v1/stories/generate', auth=('owner', api_module.settings.review_token),
+                                   headers={'Idempotency-Key': 'daily:caller'}, json={'theme': 'Test'})
+        self.assertEqual(response.status_code, 400)

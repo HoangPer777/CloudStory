@@ -1,0 +1,136 @@
+{% extends "episodes.html" %}
+{% block title %}Điều khiển thủ công · Mây Studio{% endblock %}
+{% block main %}
+  <div class="breadcrumb"><a href="/review">Xưởng truyện</a><span aria-hidden="true">/</span><span>Điều khiển thủ công</span></div>
+  <div class="hero">
+    <div><p class="eyebrow">Dự phòng vận hành</p><h1>Điều khiển thủ công</h1>
+      <p class="lede">Chỉ gửi request khi bạn bấm nút. Đây là lối dự phòng; không thay thế scheduler.</p></div>
+    <a class="btn" href="/review">← Danh sách tập</a>
+  </div>
+  <div class="layout">
+    <div class="stack">
+      <section class="card pad" aria-labelledby="story-heading">
+        <p class="eyebrow">01 · Kịch bản</p><h2 id="story-heading">Tạo truyện chữ</h2>
+        <form id="story-form" class="stack">
+          <div class="field"><label for="story-theme">Chủ đề</label><input id="story-theme" maxlength="500" required placeholder="Mây tìm thấy một chiếc ô sau cơn mưa"></div>
+          <div class="field"><label for="story-mode">Chế độ</label><select id="story-mode"><option value="mock">Mock · không gọi AI</option><option value="live">Live · gọi AI, có thể phát sinh phí</option></select></div>
+          <label class="note"><input id="story-live-confirm" type="checkbox"> Tôi xác nhận gọi provider thật nếu chọn Live.</label>
+          <div class="field"><label for="story-key">Idempotency-Key</label><div class="form-grid"><input id="story-key" required maxlength="128"><button class="btn" id="new-story-key" type="button">Tạo key mới</button></div></div>
+          <p class="subtle">Nếu kết quả request chưa rõ, thử lại bằng cùng key. Dùng key mới chỉ khi muốn tạo episode mới.</p>
+          <button class="btn btn-primary" type="submit">Gửi yêu cầu tạo truyện</button>
+        </form>
+        <div id="story-result" class="feedback" role="status" aria-live="polite"></div>
+      </section>
+
+      <section class="card pad" aria-labelledby="panel-heading">
+        <p class="eyebrow">02 · Minh họa</p><h2 id="panel-heading">Tạo một panel</h2>
+        <form id="panel-form" class="stack">
+          <div class="field"><label for="panel-episode">Episode ID</label><input id="panel-episode" required placeholder="UUID của episode"></div>
+          <div class="field"><label for="panel-sequence">Sequence</label><select id="panel-sequence"><option value="1">1 · Anchor</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></div>
+          <div class="field"><label for="panel-key">Idempotency-Key</label><div class="form-grid"><input id="panel-key" required maxlength="128"><button class="btn" id="new-panel-key" type="button">Tạo key mới</button></div></div>
+          <p class="note">Tạo lần lượt theo thứ tự. Story và reference phải được duyệt trước panel 1; panel 2–5 cần anchor được duyệt. Live gọi AI và có thể phát sinh phí.</p>
+          <button class="btn btn-primary" type="submit">Gửi yêu cầu tạo panel</button>
+        </form>
+        <div id="panel-result" class="feedback" role="status" aria-live="polite"></div>
+      </section>
+    </div>
+
+    <aside class="stack">
+      <section class="card pad" aria-labelledby="release-heading">
+        <p class="eyebrow">03 · Slot live</p><h2 id="release-heading">Giải phóng slot live</h2>
+        <p class="note note-alert">Thao tác này hủy phần workflow còn lại của episode đang giữ slot. Truyện, ảnh, approvals và chi phí đã ghi vẫn được giữ lại.</p>
+        <form id="release-form" class="stack">
+          <div class="field"><label for="release-episode">Episode ID đang giữ slot</label><input id="release-episode" required placeholder="UUID của episode live"></div>
+          <div class="field"><label for="release-reason">Lý do</label><input id="release-reason" maxlength="300" required value="Giải phóng slot theo thao tác thủ công"></div>
+          <label class="note"><input id="release-confirm" type="checkbox" required> Tôi xác nhận bỏ dở workflow này; dữ liệu đã lưu được giữ lại.</label>
+          <button class="btn btn-primary" type="submit">Hủy workflow và giải phóng slot</button>
+        </form>
+        <div id="release-result" class="feedback" role="status" aria-live="polite"></div>
+      </section>
+      <section class="card pad">
+        <p class="side-heading">Lưu ý</p>
+        <p class="subtle">Trang này dùng cùng Basic Auth với API. Nếu tạo truyện hoặc ảnh Live, provider thật sẽ được gọi. Kiểm tra episode bằng <code>/episodes/{id}</code> hoặc trang review sau khi nhận request.</p>
+      </section>
+    </aside>
+  </div>
+{% endblock %}
+{% block scripts %}
+<script>
+  const freshKey = prefix => `${prefix}-${crypto.randomUUID()}`;
+  const storyKey = document.querySelector('#story-key');
+  const panelKey = document.querySelector('#panel-key');
+  const panelSequence = document.querySelector('#panel-sequence');
+  storyKey.value = freshKey('manual-story');
+  panelKey.value = freshKey('manual-panel');
+  let keyedPanelSequence = panelSequence.value;
+  document.querySelector('#new-story-key').onclick = () => storyKey.value = freshKey('manual-story');
+  document.querySelector('#new-panel-key').onclick = () => panelKey.value = freshKey('manual-panel');
+  panelSequence.addEventListener('change', () => {
+    if (panelSequence.value !== keyedPanelSequence) {
+      panelKey.value = freshKey('manual-panel');
+      keyedPanelSequence = panelSequence.value;
+    }
+  });
+
+  async function send(form, output, url, method, payload, key) {
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    output.textContent = 'Đang gửi request…';
+    try {
+      const headers = {};
+      if (payload !== null) headers['Content-Type'] = 'application/json';
+      if (key) headers['Idempotency-Key'] = key;
+      const response = await fetch(url, {
+        method, headers, body: payload === null ? undefined : JSON.stringify(payload), credentials: 'same-origin'
+      });
+      const raw = await response.text();
+      let data;
+      try { data = raw ? JSON.parse(raw) : {}; } catch { data = { detail: raw }; }
+      output.textContent = `HTTP ${response.status}\n${JSON.stringify(data, null, 2)}`;
+      if (response.ok && data.episode_id) {
+        const link = document.createElement('a');
+        link.href = `/review/${encodeURIComponent(data.episode_id)}`;
+        link.textContent = 'Mở trang review episode';
+        link.className = 'btn';
+        output.append(document.createElement('br'), link);
+        const episodeInput = document.querySelector('#panel-episode');
+        if (form.id === 'story-form') episodeInput.value = data.episode_id;
+      }
+    } catch {
+      output.textContent = 'Không nhận được phản hồi. Nếu kết quả chưa rõ, kiểm tra episode trước khi gửi lại; hãy dùng lại cùng Idempotency-Key.';
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  document.querySelector('#story-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const mode = document.querySelector('#story-mode').value;
+    if (mode === 'live' && !document.querySelector('#story-live-confirm').checked) {
+      document.querySelector('#story-result').textContent = 'Hãy xác nhận gọi provider thật trước khi chọn Live.';
+      return;
+    }
+    send(event.currentTarget, document.querySelector('#story-result'), '/api/v1/stories/generate', 'POST', {
+      theme: document.querySelector('#story-theme').value, mode
+    }, storyKey.value);
+  });
+
+  document.querySelector('#panel-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const eid = document.querySelector('#panel-episode').value.trim();
+    const sequence = document.querySelector('#panel-sequence').value;
+    send(event.currentTarget, document.querySelector('#panel-result'),
+      `/api/v1/episodes/${encodeURIComponent(eid)}/panels/${sequence}/generate`, 'POST', null, panelKey.value);
+  });
+
+  document.querySelector('#release-form').addEventListener('submit', event => {
+    event.preventDefault();
+    if (!document.querySelector('#release-confirm').checked) return;
+    send(event.currentTarget, document.querySelector('#release-result'), '/api/v1/live-slots/release', 'POST', {
+      episode_id: document.querySelector('#release-episode').value.trim(),
+      confirm_abandon: true,
+      reason: document.querySelector('#release-reason').value.trim()
+    }, null);
+  });
+</script>
+{% endblock %}

@@ -1,0 +1,226 @@
+"""Foundation fixtures only: never use AI or TikTok APIs."""
+from temporalio import activity
+from cloudstory.story.contracts import StoryDraft
+
+
+def mock_story(theme):
+    value = {'schema_version': 'may-story/v1', 'status': 'DRAFT_UNAPPROVED',
+             'title': 'MOCK — ' + theme, 'theme': theme,
+             'summary': 'Fixture kiểm thử workflow; không phải nội dung AI hoặc canon.',
+             'panels': [{'sequence': n, 'timeline': 'CHILDHOOD', 'age': 8,
+                         'setting': 'Fixture', 'action': f'Mock panel {n}', 'emotion': 'Fixture',
+                         'camera': 'Fixture', 'image_prompt': 'Fixture không sinh ảnh',
+                         'dialogue': [{'speaker': 'may', 'text': 'Fixture.'}]} for n in range(1, 6)]}
+    StoryDraft.from_dict(value)
+    return value
+
+
+@activity.defn
+def advance_episode(eid: str) -> str:
+    from cloudstory.config import Settings
+    from cloudstory.persistence.repository import Repository
+    settings = Settings.load()
+    repo = Repository(settings.database_url)
+    row = repo.get(eid)
+    if row['provider'] == 'mock':
+        return repo.step(eid)
+    return pipeline_step(eid, repo, settings)
+
+
+@activity.defn
+def process_generation_request(request_id: str) -> str:
+    from cloudstory.config import Settings
+    from cloudstory.persistence.repository import Repository
+    settings = Settings.load()
+    repo = Repository(settings.database_url)
+    request = repo.generation_request(request_id)
+    if request['status'] == 'COMPLETE':
+        return 'COMPLETE'
+    if request['status'] == 'UNKNOWN':
+        return 'UNKNOWN'
+    action = 'story' if request['kind'] == 'story' else (
+        'anchor' if request['panel_sequence'] == 1 else f"panel_{request['panel_sequence']:02d}")
+    status = pipeline_step(str(request['episode_id']), repo, settings, requested_action=action)
+    row = repo.get(str(request['episode_id']))
+    wanted = 'story' if action == 'story' else action
+    if any(a['kind'] == wanted and a['revision'] == row['revision'] for a in row['artifacts']):
+        if request['kind'] == 'panel' and all(
+                any(a['kind'] == ('anchor' if n == 1 else f'panel_{n:02d}') and a['revision'] == row['revision']
+                    for a in row['artifacts']) for n in range(1, 6)):
+            repo.mark_review_ready(str(request['episode_id']))
+        repo.set_generation_status(request_id, 'COMPLETE')
+        return 'COMPLETE'
+    if status == 'UNKNOWN':
+        repo.set_generation_status(request_id, 'UNKNOWN', 'Generation outcome is unknown')
+        return 'UNKNOWN'
+    return 'WAITING'
+
+
+@activity.defn
+def panel_batch_next_step(batch_request_id: str) -> dict:
+    from cloudstory.config import Settings
+    from cloudstory.persistence.repository import Repository
+    settings = Settings.load()
+    return Repository(settings.database_url).panel_batch_next_step(batch_request_id)
+
+
+@activity.defn
+def create_daily_story_request(day: str) -> dict:
+    from cloudstory.config import Settings
+    from cloudstory.persistence.repository import Repository
+    settings = Settings.load()
+    return Repository(settings.database_url).create_daily_generation(day, settings.canon_root)
+
+
+@activity.defn
+def create_daily_panel_request(day: str, eid: str, sequence: int) -> dict:
+    from cloudstory.config import Settings
+    from cloudstory.persistence.repository import Repository
+    settings = Settings.load()
+    return Repository(settings.database_url).create_daily_panel_generation(day, eid, sequence)
+
+
+@activity.defn
+def finish_daily_episode(eid: str) -> str:
+    from cloudstory.config import Settings
+    from cloudstory.persistence.repository import Repository
+    settings = Settings.load()
+    Repository(settings.database_url).mark_review_ready(eid)
+    return 'REVIEW_READY'
+
+
+def pipeline_step(eid, repo, settings, client=None, requested_action=None):
+    import io
+    import json
+    import math
+    from pathlib import Path
+    from PIL import Image
+    from cloudstory.persistence.repository import digest
+    from cloudstory.rendering.storage import Storage, sha256
+    from cloudstory.rendering.renderer import render, layout, png_image
+    from cloudstory.rendering.exporter import bundle
+    from cloudstory.story.contracts import decode_story_response
+    from cloudstory.story.prompts import STORY_SYSTEM_PROMPT, build_story_user_prompt, build_panel_image_prompt
+    from cloudstory.providers.openrouter import OpenRouterClient, TEXT_MODEL, IMAGE_MODEL
+    from cloudstory.providers.openrouter import ProviderResult
+
+    # Snapshot validation and live gate happen before reserving any operation.
+    context = repo.context(eid)
+    episode = repo.get(eid)
+    if episode['provider'] == 'live' and not settings.live_enabled:
+        return episode['status']
+    task = repo.pipeline_action(eid, requested_action)
+    if 'action' not in task:
+        return task['status']
+    action, ep = task['action'], task['episode']
+    artifacts = task['artifacts']
+    store = Storage(settings.media_root)
+    result = None
+    try:
+        live = ep['provider'] == 'live'
+        if action == 'story':
+            if live:
+                provider = client or OpenRouterClient(live=True)
+                # Complete source bytes/version are snapshotted, never read as new canon mid-run.
+                prompt = (build_story_user_prompt(ep['theme']) +
+                          '\nTránh lặp cốt truyện/chủ đề/payoff trong history; DRAFT không phải canon. '
+                          'Chỉ Mây 8 tuổi, không nhân vật phụ. Thoại ngắn để render ở caption band.\nContext snapshot:\n' +
+                          json.dumps(context['snapshot'], ensure_ascii=False))
+                sources = '\n'.join(s['text'] for s in context['sources'].values())
+                system = sources + '\nOVERRIDE FOR THIS APPROVED SLICE: Mây 8 tuổi only; unresolved conflicts remain unknown.\n' + STORY_SYSTEM_PROMPT
+                result = provider.generate_story(system, prompt)
+            else:
+                prompt = 'mock-story/v2'
+                result = ProviderResult(json.dumps(mock_story(ep['theme']), ensure_ascii=False), None, 0.0, 'mock-story')
+            raw = result.content.encode('utf-8')
+            blob = store.put(eid, 'story', raw)
+            store.receipt(eid, action, receipt(result, blob, prompt, context['sha256']))
+            story = decode_story_response(result.content).to_dict()
+            for panel in story['panels']:
+                layout('\n'.join(line['text'] for line in panel['dialogue']), settings.font_path)
+            ref = Path(settings.reference_path).read_bytes()
+            if sha256(ref) != '53706314f591042017037e7848d688f58400ae7a67294c06f3d90de0b7354853':
+                raise ValueError('Reference source changed; new approval needed')
+            ref_blob = store.put(eid, 'reference', ref)
+            lineage = {'source': blob, 'context_sha256': context['sha256'], 'model': TEXT_MODEL,
+                       'prompt_sha256': sha256(prompt.encode()), 'system_sha256': sha256(system.encode()) if live else None}
+            return repo.settle(eid, action, {'story': story, 'story_lineage': lineage,
+                'reference': {'blob': ref_blob, 'note': 'Concept sheet; approve exact bytes for this episode'}},
+                result.cost_usd, result.request_id,
+                'AWAITING_STORY_APPROVAL')
+
+        if action == 'anchor' or action.startswith('panel_'):
+            story = artifacts['story']['content']
+            panel_number = 1 if action == 'anchor' else int(action[-2:])
+            panel = story['panels'][panel_number-1]
+            prompt = build_panel_image_prompt(
+                story['title'], panel,
+                story_theme=story.get('theme', ''), story_summary=story.get('summary', ''),
+            )
+            ref_blob = artifacts['reference']['content']['blob']
+            store.read(eid, ref_blob)  # Verify approved reference bytes before side effect.
+            if live:
+                provider = client or OpenRouterClient(live=True)
+                reference_path = store.root / str(eid) / f"reference-{ref_blob['sha256']}"
+                result = provider.generate_panel(prompt, reference_path)
+            else:
+                stream = io.BytesIO()
+                Image.new('RGB', (512, 768), '#EEDFC8').save(stream, format='PNG')
+                result = ProviderResult(stream.getvalue(), 'image/png', 0.0, f'mock-{action}')
+            blob = store.put(eid, action, result.content)
+            store.receipt(eid, action, receipt(result, blob, prompt, context['sha256']))
+            png_image(result.content)
+            content = {'blob': blob, 'panel': panel_number, 'model': IMAGE_MODEL, 'provider': ep['provider'],
+                       'story_sha256': artifacts['story']['sha256'], 'reference_sha256': ref_blob['sha256'],
+                       'prompt_sha256': sha256(prompt.encode()), 'context_sha256': context['sha256'],
+                       'request_id': result.request_id}
+            return repo.settle(eid, action, {action: content}, result.cost_usd, result.request_id,
+                                ('PANELS_IN_PROGRESS' if requested_action else
+                                 'AWAITING_ANCHOR_APPROVAL' if action == 'anchor' else 'GENERATING_PANELS'))
+
+        if action == 'render':
+            story = artifacts['story']['content']
+            outputs, panels = {}, []
+            for number, panel in enumerate(story['panels'], 1):
+                source = artifacts['anchor' if number == 1 else f'panel_{number:02d}']['content']['blob']
+                raw = store.read(eid, source)
+                rendered, metadata = render(raw, panel['dialogue'], settings.font_path)
+                blob = store.put(eid, f'render_{number:02d}', rendered)
+                outputs[f'render_{number:02d}'] = {'blob': blob, 'raw': source, **metadata}
+                panels.append({'sequence': number, 'raw': source, 'rendered': blob, 'text': metadata['text'],
+                               'font_sha256': metadata['font_sha256'], 'renderer_version': metadata['renderer_version']})
+            row = repo.get(eid)
+            manifest = {'episode_id': str(eid), 'revision': ep['revision'], 'provider': ep['provider'],
+                        'story': story, 'story_sha256': artifacts['story']['sha256'],
+                        'reference': artifacts['reference']['content'],
+                        'context_sha256': context['sha256'], 'canon_sha256': context['canon_sha256'],
+                        'panels': panels, 'usage': {'reported_cost_usd': float(sum(op['cost_usd'] for op in row['operations'])),
+                        'cost_unknown': any(op['cost_unknown'] for op in row['operations']), 'budget_usd': float(ep['budget_usd'])},
+                        'caption': story['title'] + '\n' + story['summary'] + '\nẢnh tạo bằng AI; chờ owner duyệt.',
+                        'publication': 'NOT_PUBLISHED'}
+            outputs['final'] = manifest
+            return repo.settle(eid, action, outputs, next_status='AWAITING_FINAL_APPROVAL')
+
+        if action == 'bundle':
+            manifest = artifacts['final']['content']
+            images = [store.read(eid, panel['rendered']) for panel in manifest['panels']]
+            license_text = Path(settings.font_path).with_name('OFL.txt').read_bytes()
+            raw = bundle(manifest, images, license_text, artifacts['final']['sha256'])
+            blob = store.put(eid, 'bundle', raw)
+            return repo.settle(eid, action, {'bundle': {'blob': blob, 'final_sha256': artifacts['final']['sha256']}},
+                               next_status='COMPLETE')
+        raise ValueError('Unexpected pipeline operation')
+    except Exception as exc:
+        # Never repeat an uncertain send, even after a worker/activity restart.
+        print('Pipeline quarantined:', action, type(exc).__name__, flush=True)
+        repo.quarantine(eid, action, getattr(exc, 'status_code', None))
+        return 'UNKNOWN'
+
+
+def receipt(result, blob, prompt, context_hash):
+    import math
+    from cloudstory.rendering.storage import sha256
+    cost = result.cost_usd
+    valid = type(cost) in (int, float) and math.isfinite(cost) and cost >= 0
+    return {'blob': blob, 'cost_usd': cost if valid else None, 'cost_unknown': not valid,
+            'request_id': result.request_id, 'prompt_sha256': sha256(prompt.encode()), 'context_sha256': context_hash}
