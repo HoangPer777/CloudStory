@@ -32,6 +32,14 @@ def migrate():
         if not conn.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (name,)).fetchone():
             conn.execute((Path('/app/migrations') / name).read_text(encoding='utf-8'))
             conn.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (name,))
+        name = '006_l2_control.sql'
+        if not conn.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (name,)).fetchone():
+            conn.execute((Path('/app/migrations') / name).read_text(encoding='utf-8'))
+            conn.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (name,))
+        name = '007_generation_request_cancellation.sql'
+        if not conn.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (name,)).fetchone():
+            conn.execute((Path('/app/migrations') / name).read_text(encoding='utf-8'))
+            conn.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (name,))
         conn.execute(sql.SQL('ALTER ROLE cloudstory_app PASSWORD {}').format(
             sql.Literal(os.environ['CLOUDSTORY_DB_PASSWORD'])))
         conn.execute('GRANT USAGE ON SCHEMA public TO cloudstory_app')
@@ -39,6 +47,9 @@ def migrate():
         conn.execute('GRANT UPDATE ON episodes, workflow_starts, operations TO cloudstory_app')
         conn.execute('GRANT UPDATE ON generation_requests TO cloudstory_app')
         conn.execute('REVOKE UPDATE, DELETE ON artifacts, approvals FROM cloudstory_app')
+        conn.execute('REVOKE UPDATE, DELETE, TRUNCATE ON l2_runs, l2_memory, l2_days, '
+                     'l2_intents, l2_attempt_events, l2_events FROM cloudstory_app')
+        conn.execute('REVOKE INSERT, UPDATE, DELETE ON l2_current FROM cloudstory_app')
         conn.execute('GRANT UPDATE ON story_history TO cloudstory_app')
         conn.execute('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO cloudstory_app')
 

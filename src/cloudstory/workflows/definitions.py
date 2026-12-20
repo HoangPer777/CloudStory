@@ -12,7 +12,7 @@ class EpisodeWorkflow:
             status = await workflow.execute_activity(
                 'advance_episode', eid, start_to_close_timeout=timedelta(seconds=240),
                 retry_policy=RetryPolicy(maximum_attempts=1))
-            if status in ('MOCK_PREVIEW_COMPLETE', 'UNKNOWN', 'BLOCKED_COST', 'BLOCKED_CONTENT', 'COMPLETE'):
+            if status in ('MOCK_PREVIEW_COMPLETE', 'UNKNOWN', 'BLOCKED_COST', 'BLOCKED_CONTENT', 'BLOCKED_CONFIG', 'COMPLETE', 'CANCELLED'):
                 return status
             # Durable timer; approvals are persisted in Postgres, not process RAM.
             await workflow.sleep(timedelta(seconds=2))
@@ -76,17 +76,34 @@ class DailyGenerationWorkflow:
         story = await workflow.execute_activity(
             'create_daily_story_request', day, start_to_close_timeout=timedelta(seconds=30),
             retry_policy=RetryPolicy(maximum_attempts=1))
-        await workflow.execute_child_workflow(
+        story_result = await workflow.execute_child_workflow(
             StoryGenerationWorkflow.run, story['request_id'], id=story['workflow_id'])
+        guarded = workflow.patched('daily-approval-wait-v1')
+        if guarded and story_result != 'COMPLETE':
+            return story_result
+        deadline = workflow.now() + timedelta(hours=23)
         for sequence in range(1, 6):
-            panel = await workflow.execute_activity(
-                'create_daily_panel_request', args=[day, story['episode_id'], sequence],
-                start_to_close_timeout=timedelta(seconds=30),
-                retry_policy=RetryPolicy(maximum_attempts=1))
+            delay = 2
+            while True:
+                panel = await workflow.execute_activity(
+                    'create_daily_panel_request', args=[day, story['episode_id'], sequence],
+                    start_to_close_timeout=timedelta(seconds=30),
+                    retry_policy=RetryPolicy(maximum_attempts=1))
+                gate = panel.get('gate', 'READY')
+                if gate == 'READY':
+                    break
+                if gate != 'WAIT':
+                    return gate
+                if workflow.now() + timedelta(seconds=delay) >= deadline:
+                    return 'HOLD'
+                await workflow.sleep(timedelta(seconds=delay))
+                delay = min(delay * 2, 300)
             if panel['existing']:
                 continue
-            await workflow.execute_child_workflow(
+            result = await workflow.execute_child_workflow(
                 PanelGenerationWorkflow.run, panel['request_id'], id=panel['workflow_id'])
+            if guarded and result != 'COMPLETE':
+                return result
         return await workflow.execute_activity(
             'finish_daily_episode', story['episode_id'], start_to_close_timeout=timedelta(seconds=30),
             retry_policy=RetryPolicy(maximum_attempts=1))

@@ -8,9 +8,21 @@ os.environ.setdefault('CLOUDSTORY_REVIEW_TOKEN', 'test-only-review-token-at-leas
 from fastapi.testclient import TestClient
 from cloudstory.api import app
 import cloudstory.api as api_module
+from cloudstory.persistence.repository import Conflict
 
 
 class GenerationApiTests(unittest.TestCase):
+    def test_abandoned_episode_cannot_queue_another_panel(self):
+        with patch.object(api_module.repo, 'create_panel_generation',
+                          side_effect=Conflict('Episode was abandoned; live panel generation is disabled')) as create, \
+                TestClient(app) as client:
+            response = client.post(
+                '/api/v1/episodes/c6a3e4c0-734b-4d65-ae1a-99e0a2ba639a/panels/1/generate',
+                auth=('owner', api_module.settings.review_token), headers={'Idempotency-Key': 'cancelled-panel'})
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn('api_key', response.text.lower())
+        create.assert_called_once()
+
     def test_story_endpoint_returns_async_mock_request(self):
         episode = {'id': 'c6a3e4c0-734b-4d65-ae1a-99e0a2ba639a', 'provider': 'pipeline_mock', 'status': 'QUEUED'}
         request = {'id': 'b883bc42-6b07-47e7-84e8-09f4aa0ec80b', 'workflow_id': 'generation-story-test', 'status': 'PENDING'}

@@ -15,6 +15,7 @@ class Settings:
     font_path: str = '/app/fonts/NotoSans.ttf'
     reference_path: str = '/app/references/may-character-sheet.png'
     local_no_auth: bool = False
+    openrouter_key_fingerprint: str = ''
 
     @classmethod
     def load(cls):
@@ -30,4 +31,5 @@ class Settings:
                    os.environ.get('CLOUDSTORY_CANON_ROOT', '/app/canon'),
                    os.environ.get('CLOUDSTORY_FONT_PATH', '/app/fonts/NotoSans.ttf'),
                    os.environ.get('CLOUDSTORY_REFERENCE_PATH', '/app/references/may-character-sheet.png'),
-                   no_auth)
+                   no_auth,
+                   os.environ.get('CLOUDSTORY_OPENROUTER_API_KEY_SHA256', '').lower())

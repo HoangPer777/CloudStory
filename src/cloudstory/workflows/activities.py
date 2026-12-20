@@ -22,6 +22,8 @@ def advance_episode(eid: str) -> str:
     settings = Settings.load()
     repo = Repository(settings.database_url)
     row = repo.get(eid)
+    if row['status'] == 'CANCELLED':
+        return 'CANCELLED'
     if row['provider'] == 'mock':
         return repo.step(eid)
     return pipeline_step(eid, repo, settings)
@@ -33,28 +35,35 @@ def process_generation_request(request_id: str) -> str:
     from cloudstory.persistence.repository import Repository
     settings = Settings.load()
     repo = Repository(settings.database_url)
-    request = repo.generation_request(request_id)
+    request = repo.begin_generation_request(request_id)
     if request['status'] == 'COMPLETE':
         return 'COMPLETE'
-    if request['status'] == 'UNKNOWN':
-        return 'UNKNOWN'
+    if request['status'] in ('UNKNOWN', 'CANCELLED'):
+        return request['status']
     action = 'story' if request['kind'] == 'story' else (
         'anchor' if request['panel_sequence'] == 1 else f"panel_{request['panel_sequence']:02d}")
     include_dialogue = str(request.get('idempotency_key', '')).startswith('dialogue:')
     status = pipeline_step(str(request['episode_id']), repo, settings, requested_action=action,
                            dialogue_in_image=include_dialogue)
     row = repo.get(str(request['episode_id']))
+    blocked = {'BLOCKED_COST', 'BLOCKED_CONTENT', 'BLOCKED_CONFIG', 'UNKNOWN', 'CANCELLED'}
+    for outcome in (row['status'], status):
+        if outcome in blocked:
+            repo.set_generation_status(request_id, 'UNKNOWN', f'Generation stopped: {outcome}')
+            return outcome
     wanted = 'story' if action == 'story' else action
     if any(a['kind'] == wanted and a['revision'] == row['revision'] for a in row['artifacts']):
+        if row['provider'] == 'live' and not repo.live_qc_passed(row, wanted):
+            return 'WAITING'
         if request['kind'] == 'panel' and all(
                 any(a['kind'] == ('anchor' if n == 1 else f'panel_{n:02d}') and a['revision'] == row['revision']
                     for a in row['artifacts']) for n in range(1, 6)):
-            repo.mark_review_ready(str(request['episode_id']))
+            outcome = repo.mark_review_ready(str(request['episode_id']))
+            if outcome != 'REVIEW_READY':
+                repo.set_generation_status(request_id, 'UNKNOWN', f'Review transition refused: {outcome}')
+                return outcome if outcome in blocked else 'UNKNOWN'
         repo.set_generation_status(request_id, 'COMPLETE')
         return 'COMPLETE'
-    if status == 'UNKNOWN':
-        repo.set_generation_status(request_id, 'UNKNOWN', 'Generation outcome is unknown')
-        return 'UNKNOWN'
     return 'WAITING'
 
 
@@ -79,7 +88,11 @@ def create_daily_panel_request(day: str, eid: str, sequence: int) -> dict:
     from cloudstory.config import Settings
     from cloudstory.persistence.repository import Repository
     settings = Settings.load()
-    return Repository(settings.database_url).create_daily_panel_generation(day, eid, sequence)
+    repo = Repository(settings.database_url)
+    gate = repo.daily_gate(day, eid, sequence)
+    if gate != 'READY':
+        return {'gate': gate, 'existing': False}
+    return repo.create_daily_panel_generation(day, eid, sequence)
 
 
 @activity.defn
@@ -87,8 +100,41 @@ def finish_daily_episode(eid: str) -> str:
     from cloudstory.config import Settings
     from cloudstory.persistence.repository import Repository
     settings = Settings.load()
-    Repository(settings.database_url).mark_review_ready(eid)
-    return 'REVIEW_READY'
+    return Repository(settings.database_url).mark_review_ready(eid)
+
+
+def run_mock_attempt(url, store, eid, revision, step, payload, binding, reserve, generate):
+    """L2 fault-test boundary. Never registered as a live Temporal activity."""
+    from cloudstory.persistence.control import claim, finish, money
+    from cloudstory.persistence.repository import Conflict, digest
+    from cloudstory.rendering.storage import sha256
+    if not binding or binding.get('route') != 'mock' or binding.get('pack_sha') != sha256(payload['reference']):
+        raise ValueError('Mock route and matching reference required')
+    input_sha = digest({'prompt': payload['prompt'], 'binding': binding})
+    attempt = claim(url, eid, revision, step, input_sha, reserve, binding=binding)
+    if not attempt['claimed']:
+        return attempt['state']
+    intent, fence = attempt['intent'], attempt['fence']
+    try:
+        result = generate(payload)
+        blob = store.put(eid, step, result.content)
+        cost = money(result.cost_usd)
+        if not result.request_id:
+            raise ValueError('Missing request ID')
+        store.receipt(eid, str(fence), {'intent': str(intent), 'fence': str(fence), 'revision': revision,
+                                      'input_sha': input_sha, 'blob': blob, 'cost': str(cost),
+                                      'request_id': result.request_id})
+        _, checksum = store.attempt_receipt(eid, fence)
+        evidence = {'receipt_sha': checksum, 'request_id': result.request_id, 'blob': blob}
+        finish(url, eid, revision, intent, fence, 'SETTLED', evidence, cost)
+    except Exception as exc:
+        try:
+            finish(url, eid, revision, intent, fence, 'UNKNOWN', {'error_type': type(exc).__name__})
+        except Conflict:
+            # A commit acknowledgement can be lost. Never overwrite a closed attempt.
+            return 'UNKNOWN'
+        return 'UNKNOWN'
+    return 'SETTLED'
 
 
 def pipeline_step(eid, repo, settings, client=None, requested_action=None, dialogue_in_image=False):
@@ -111,6 +157,9 @@ def pipeline_step(eid, repo, settings, client=None, requested_action=None, dialo
     episode = repo.get(eid)
     if episode['provider'] == 'live' and not settings.live_enabled:
         return episode['status']
+    if episode['provider'] == 'live':
+        from cloudstory.workflows.live import live_pipeline_step
+        return live_pipeline_step(eid, repo, settings, client, requested_action)
     task = repo.pipeline_action(eid, requested_action)
     if 'action' not in task:
         return task['status']
@@ -179,8 +228,8 @@ def pipeline_step(eid, repo, settings, client=None, requested_action=None, dialo
                        'prompt_sha256': sha256(prompt.encode()), 'context_sha256': context['sha256'],
                        'request_id': result.request_id}
             return repo.settle(eid, action, {action: content}, result.cost_usd, result.request_id,
-                                ('PANELS_IN_PROGRESS' if requested_action else
-                                 'AWAITING_ANCHOR_APPROVAL' if action == 'anchor' else 'GENERATING_PANELS'))
+                                ('AWAITING_ANCHOR_APPROVAL' if action == 'anchor' else
+                                 'PANELS_IN_PROGRESS' if requested_action else 'GENERATING_PANELS'))
 
         if action == 'render':
             story = artifacts['story']['content']

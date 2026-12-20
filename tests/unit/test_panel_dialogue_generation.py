@@ -34,6 +34,13 @@ class PanelDialogueGenerationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_panel_image_prompt('Một ngày mây', silent, dialogue_in_image=True)
 
+    def test_legacy_no_text_scene_data_cannot_override_model_bubbles_policy(self):
+        panel = {**self.panel, 'image_prompt': 'Giữ ánh nắng ấm. Không chữ, không bong bóng thoại.'}
+        prompt = build_panel_image_prompt('Một ngày mây', panel, dialogue_in_image=True)
+        self.assertGreater(prompt.index('FINAL LETTERING POLICY'), prompt.index('Không chữ'))
+        self.assertIn('Those directions are superseded', prompt)
+        self.assertIn(panel['dialogue'][0]['text'], prompt)
+
     def test_renderer_preserves_model_text_without_adding_caption_band(self):
         dialogue = self.panel['dialogue']
         output, metadata = render(self.png, dialogue, Path('assets/fonts/NotoSans.ttf'),

@@ -3,6 +3,8 @@ import secrets
 import re
 import unicodedata
 import uuid
+from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -27,6 +29,14 @@ def authenticated(credentials: Annotated[HTTPBasicCredentials | None, Depends(ba
     if credentials is None or not secrets.compare_digest(credentials.username.encode(), b'owner') or not secrets.compare_digest(
             credentials.password.encode(), settings.review_token.encode()):
         raise HTTPException(401, 'Authentication required', headers={'WWW-Authenticate': 'Basic'})
+
+
+def owner_authenticated(credentials: Annotated[HTTPBasicCredentials | None, Depends(basic)]):
+    """Lifecycle administration never inherits the local review auth bypass."""
+    if (len(settings.review_token) < 32 or credentials is None
+            or not secrets.compare_digest(credentials.username.encode(), b'owner')
+            or not secrets.compare_digest(credentials.password.encode(), settings.review_token.encode())):
+        raise HTTPException(401, 'Owner authentication required', headers={'WWW-Authenticate': 'Basic'})
 
 
 app = FastAPI(title='CloudStory episode workflow', docs_url=None, redoc_url=None,
@@ -124,6 +134,86 @@ class ReleaseLiveSlot(BaseModel):
     reason: str = Field(min_length=1, max_length=300)
 
 
+class AbandonEpisode(BaseModel):
+    model_config = {'extra': 'forbid'}
+    confirm_abandon: Literal[True]
+    reason: str = Field(min_length=1, max_length=300)
+    revision: int = Field(ge=1, strict=True)
+
+    @field_validator('confirm_abandon', mode='before')
+    @classmethod
+    def explicit_confirmation(cls, value):
+        if value is not True:
+            raise ValueError('Explicit boolean confirmation is required')
+        return value
+
+    @field_validator('reason')
+    @classmethod
+    def nonblank_reason(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError('A non-empty abandonment reason is required')
+        return value
+
+
+class LiveGrant(BaseModel):
+    model_config = {'extra': 'forbid'}
+    revision: int = Field(ge=1, strict=True)
+    confirm_live: Literal[True]
+    data_consent: Literal[True]
+    budget_mode: Literal['stop-between-calls']
+    stop_usd: Decimal = Field(gt=0, le=Decimal('0.50'), allow_inf_nan=False)
+    expires_at: datetime
+
+    @field_validator('confirm_live', 'data_consent', mode='before')
+    @classmethod
+    def exact_consent(cls, value):
+        if value is not True:
+            raise ValueError('Explicit boolean consent required')
+        return value
+
+
+class FinalizeEpisode(BaseModel):
+    model_config = {'extra': 'forbid'}
+    revision: int = Field(ge=1, strict=True)
+
+
+class ImageDialogueFork(BaseModel):
+    model_config = {'extra': 'forbid'}
+    revision: int = Field(ge=1, strict=True)
+    story_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+    reference_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+    confirm_paid: Literal[True]
+
+    @field_validator('confirm_paid', mode='before')
+    @classmethod
+    def explicit_paid_confirmation(cls, value):
+        if value is not True:
+            raise ValueError('Explicit paid image-mode fork confirmation required')
+        return value
+
+
+class FinalQcRecovery(BaseModel):
+    model_config = {'extra': 'forbid'}
+    revision: int = Field(ge=1, strict=True)
+    source_input_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+    source_fence: uuid.UUID
+    generation_id: str = Field(pattern=r'^gen-[A-Za-z0-9_-]{1,124}$')
+    expires_at: datetime
+    key_usage_before: Decimal = Field(ge=0, allow_inf_nan=False)
+    trial_spent_before: Decimal = Field(ge=0, lt=Decimal('.50'), allow_inf_nan=False)
+    confirm_paid: Literal[True]
+    accept_unresolved_source_cost: Literal[True]
+    confirm_inspected_413: Literal[True]
+
+    @field_validator('confirm_paid', 'accept_unresolved_source_cost', 'confirm_inspected_413', mode='before')
+    @classmethod
+    def strict_recovery_consent(cls, value):
+        if value is not True:
+            raise ValueError('Explicit recovery consent required')
+        return value
+
+
 @app.exception_handler(Conflict)
 async def conflict(request, exc):
     from fastapi.responses import JSONResponse
@@ -140,6 +230,8 @@ async def missing(request, exc):
 def create(body: CreateEpisode, idempotency_key: Annotated[str, Header(min_length=1, max_length=128)]):
     if body.mode == 'live' and not settings.live_enabled:
         raise HTTPException(403, 'Live generation disabled; explicit owner authorization required')
+    if body.mode == 'live':
+        raise HTTPException(409, 'Live trial requires /api/v1/stories/generate and an explicit live grant')
     row = repo.create(idempotency_key, body.theme, body.mode, settings.canon_root)
     return {'episode_id': str(row['id']), 'workflow_id': row['workflow_id'],
             'status': row['status'], 'review_url': '/review/' + str(row['id']), 'provider': row['provider']}
@@ -260,7 +352,68 @@ def approve(eid: uuid.UUID, body: Approval):
     return {'approval': 'recorded', 'note': 'Workflow will observe the durable record'}
 
 
-@app.post('/api/v1/live-slots/release')
+@app.get('/api/v1/live-slots/current', dependencies=[Depends(owner_authenticated)])
+def current_live_slot():
+    return repo.current_live_slot()
+
+
+@app.post('/api/v1/episodes/{eid}/live-grant', dependencies=[Depends(owner_authenticated)])
+def grant_live(eid: uuid.UUID, body: LiveGrant):
+    if not settings.live_enabled:
+        raise HTTPException(403, 'Live generation disabled')
+    return repo.create_live_grant(str(eid), body.revision, body.stop_usd, body.expires_at,
+                                  settings.openrouter_key_fingerprint)
+
+
+@app.post('/api/v1/episodes/{eid}/finalize', status_code=202, dependencies=[Depends(owner_authenticated)])
+def finalize_live(eid: uuid.UUID, body: FinalizeEpisode):
+    if not settings.live_enabled:
+        raise HTTPException(403, 'Live generation disabled')
+    return repo.queue_live_finalize(str(eid), body.revision)
+
+
+@app.post('/api/v1/episodes/{eid}/final-qc-recovery', status_code=202,
+          dependencies=[Depends(owner_authenticated)])
+def recover_final_qc(eid: uuid.UUID, body: FinalQcRecovery,
+                     idempotency_key: Annotated[str, Header(min_length=1, max_length=128)]):
+    if not settings.live_enabled:
+        raise HTTPException(403, 'Live generation disabled')
+    from cloudstory.persistence.control import record_final_qc_413_evidence
+    record_final_qc_413_evidence(settings.database_url, str(eid), body.revision,
+                                 body.source_input_sha256, body.source_fence, body.generation_id,
+                                 owner_confirmed=True)
+    result = repo.final_qc_recovery(str(eid), body.revision, body.source_input_sha256,
+                                    body.source_fence, body.generation_id, idempotency_key,
+                                    settings.openrouter_key_fingerprint, body.expires_at,
+                                    body.key_usage_before, body.trial_spent_before)
+    return JSONResponse(result, status_code=200 if result['existing'] else 202)
+
+
+@app.post('/api/v1/episodes/{eid}/image-dialogue-fork', status_code=201,
+          dependencies=[Depends(owner_authenticated)])
+def fork_image_dialogue(eid: uuid.UUID, body: ImageDialogueFork,
+                       idempotency_key: Annotated[str, Header(min_length=1, max_length=128)]):
+    if not settings.live_enabled:
+        raise HTTPException(403, 'Live generation disabled')
+    result = repo.fork_image_dialogue(str(eid), body.revision, body.story_sha256, body.reference_sha256,
+                                      idempotency_key, settings.media_root, settings.openrouter_key_fingerprint)
+    return JSONResponse(result, status_code=200 if result['existing'] else 201)
+
+
+@app.get('/api/v1/requests/{request_id}', dependencies=[Depends(owner_authenticated)])
+def generation_request_status(request_id: uuid.UUID):
+    try:
+        return repo.generation_request_status(str(request_id))
+    except KeyError:
+        raise HTTPException(404, 'Generation request not found') from None
+
+
+@app.post('/api/v1/episodes/{eid}/abandon', dependencies=[Depends(owner_authenticated)])
+def abandon_episode(eid: uuid.UUID, body: AbandonEpisode):
+    return repo.abandon_episode(str(eid), body.revision, body.reason)
+
+
+@app.post('/api/v1/live-slots/release', dependencies=[Depends(owner_authenticated)])
 def release_live_slot(body: ReleaseLiveSlot):
     result = repo.release_live_slot(str(body.episode_id), body.reason)
     return {'episode_id': str(body.episode_id), 'slot': 'released', 'episode_status': result['status'],

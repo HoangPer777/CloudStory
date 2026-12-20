@@ -72,6 +72,13 @@ class OpenRouterSecretTests(unittest.TestCase):
 
         self.assertEqual(client._api_key, key)
 
+    def test_boundary_verification_cannot_be_bypassed_by_unsetting_worker_flag(self):
+        with patch.dict(os.environ, {}, clear=True):
+            client = OpenRouterClient(api_key='boundary-test-key', live=True)
+        with self.assertRaises(OpenRouterError):
+            client.verify_fingerprint('0' * 64)
+        client.verify_fingerprint(hashlib.sha256(b'boundary-test-key').hexdigest())
+
 
 if __name__ == "__main__":
     unittest.main()

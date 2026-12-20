@@ -17,7 +17,8 @@ class Storage:
     def put(self, eid, name, raw):
         eid = str(UUID(str(eid)))
         if name not in {'story', 'reference', 'anchor', 'panel_02', 'panel_03', 'panel_04', 'panel_05',
-                        'render_01', 'render_02', 'render_03', 'render_04', 'render_05', 'bundle'}:
+                        'render_01', 'render_02', 'render_03', 'render_04', 'render_05', 'bundle',
+                        'story_qc', 'anchor_qc', 'panel_02_qc', 'panel_03_qc', 'panel_04_qc', 'panel_05_qc', 'final_qc'}:
             raise ValueError('Invalid artifact name')
         digest = sha256(raw)
         folder = self.root / eid
@@ -52,3 +53,14 @@ class Storage:
             json.dump(data, stream, ensure_ascii=False, allow_nan=False)
             stream.flush()
             os.fsync(stream.fileno())
+
+    def attempt_receipt(self, eid, fence):
+        path = self.root / str(UUID(str(eid))) / f'{UUID(str(fence))}-receipt.json'
+        raw = path.read_bytes()
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get('fence') != str(fence):
+            raise ValueError('Attempt receipt mismatch')
+        blob = data['blob']
+        if len(self.read(eid, blob)) != blob['size']:
+            raise ValueError('Receipt size mismatch')
+        return data, sha256(raw)
