@@ -54,13 +54,28 @@ class Repository:
                 "SELECT id,workflow_id,status,error FROM generation_requests WHERE episode_id=%s AND kind='panel_batch'",
                 (eid,),
             ).fetchone()
+            auto = c.execute('SELECT policy_version,current_stage,cancel_requested,stopped_reason,expires_at FROM auto_episode_runs WHERE episode_id=%s', (eid,)).fetchone()
+            if auto:
+                row.update({'approval_mode': 'auto', 'policy_version': auto['policy_version'],
+                            'current_stage': auto['current_stage'], 'auto_run': auto,
+                            'download_url': f'/episodes/{eid}/artifacts/bundle' if row['status'] == 'COMPLETE' else None,
+                            'cost_unknown': any(op['cost_unknown'] for op in row['operations']),
+                            'known_cost_usd': sum(op['cost_usd'] for op in row['operations']),
+                            'panels_qc_complete': sum(a['kind'] in ('anchor_qc','panel_02_qc','panel_03_qc','panel_04_qc','panel_05_qc') and a['content'].get('passed') is True for a in row['artifacts']),
+                            'bundle_sha256': next((a['content']['blob']['sha256'] for a in row['artifacts'] if a['kind'] == 'bundle'), None)})
             return row
+
+    @staticmethod
+    def _manual_only(c, eid):
+        if c.execute('SELECT 1 FROM auto_episode_runs WHERE episode_id=%s', (eid,)).fetchone():
+            raise Conflict('Auto-run owns this episode; use run status/cancel, not manual mutations')
 
     def approve(self, eid, kind, revision, sha):
         with connect(self.url) as c:
             ep = c.execute('SELECT * FROM episodes WHERE id=%s FOR UPDATE', (eid,)).fetchone()
             if ep is None:
                 raise KeyError(eid)
+            self._manual_only(c, eid)
             expected = {'story': 'AWAITING_STORY_APPROVAL', 'reference': 'AWAITING_STORY_APPROVAL',
                         'anchor': 'AWAITING_ANCHOR_APPROVAL', 'final': 'AWAITING_FINAL_APPROVAL'}
             if kind not in expected or ep['status'] != expected[kind] or ep['revision'] != revision:
@@ -86,7 +101,7 @@ class Repository:
 
     def pending(self):
         with connect(self.url) as c:
-            return c.execute("SELECT e.id,e.workflow_id FROM episodes e JOIN workflow_starts s ON s.episode_id=e.id WHERE NOT s.delivered AND e.status != 'CANCELLED' LIMIT 100").fetchall()
+            return c.execute("SELECT e.id,e.workflow_id,(a.episode_id IS NOT NULL) AS auto_run FROM episodes e JOIN workflow_starts s ON s.episode_id=e.id LEFT JOIN auto_episode_runs a ON a.episode_id=e.id WHERE NOT s.delivered AND e.status != 'CANCELLED' LIMIT 100").fetchall()
 
     def reserve_episode_dispatch(self, eid, expected_workflow_id=None):
         """Durable reservation before Temporal; a lost start acknowledgement is not a release."""
@@ -162,7 +177,7 @@ class Repository:
             c.execute('UPDATE episodes SET status=%s WHERE id=%s', (status, eid))
             return status
 
-    def create_pipeline(self, key, theme, mode, canon_root, generation=False):
+    def create_pipeline(self, key, theme, mode, canon_root, generation=False, auto_request=None):
         if mode not in ('pipeline_mock', 'live'):
             raise Conflict('Unsupported episode mode')
         sources = {}
@@ -181,6 +196,10 @@ class Repository:
             c.execute('SELECT pg_advisory_xact_lock(793246)')
             previous = c.execute('SELECT * FROM episodes WHERE idempotency_key=%s', (key,)).fetchone()
             if previous:
+                run = c.execute('SELECT request_sha256 FROM auto_episode_runs WHERE episode_id=%s', (previous['id'],)).fetchone()
+                if (bool(run) != (auto_request is not None)
+                        or (run and run['request_sha256'] != digest(auto_request))):
+                    raise Conflict('Idempotency key belongs to another run contract')
                 if previous['provider'] != mode or previous['theme'] != theme:
                     raise Conflict('Idempotency key already belongs to another request')
                 if generation and not c.execute(
@@ -204,10 +223,25 @@ class Repository:
             c.execute('INSERT INTO canon_versions(sha256,sources,scope) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING',
                       (canon_hash, Jsonb(sources), 'source-snapshot/child-only; conflicts remain unresolved'))
             eid = str(uuid.uuid4())
+            workflow_id = ('auto-episode-' if auto_request is not None else 'episode-') + eid
             row = c.execute('INSERT INTO episodes(id,idempotency_key,theme,workflow_id,provider) VALUES (%s,%s,%s,%s,%s) RETURNING *',
-                            (eid, key, theme, 'episode-' + eid, mode)).fetchone()
+                            (eid, key, theme, workflow_id, mode)).fetchone()
             c.execute('INSERT INTO episode_context VALUES (%s,%s,%s,%s)', (eid, canon_hash, Jsonb(snapshot), digest(snapshot)))
             c.execute('INSERT INTO theme_reservations VALUES (%s,%s,%s)', (eid, mode, normalized))
+            if auto_request is not None:
+                from cloudstory.evaluation.auto_policy import policy_snapshot, VERSION
+                from cloudstory.story.memory import freeze
+                from cloudstory.providers.live_budget import POLICY
+                # Consent/revocation events need their immutable run even before worker grant creation.
+                freeze(c, eid, 1, 'may-8-auto-trial', POLICY)
+                policy = policy_snapshot(auto_request, digest(snapshot), canon_hash)
+                c.execute('''INSERT INTO auto_episode_runs(episode_id,revision,request_sha256,request,
+                             policy_version,policy,policy_sha256,authorized_by,expires_at)
+                             VALUES (%s,1,%s,%s,%s,%s,%s,'owner',clock_timestamp()+interval '1 hour')''',
+                          (eid, digest(auto_request), Jsonb(auto_request), VERSION, Jsonb(policy), digest(policy)))
+                c.execute('UPDATE episodes SET budget_usd=%s WHERE id=%s', (auto_request['stop_usd'], eid))
+                c.execute("INSERT INTO episode_events(episode_id,event,details) VALUES (%s,'AUTO_RUN_AUTHORIZED',%s)",
+                          (eid, Jsonb({'actor': 'owner', 'policy_version': VERSION, 'policy_sha256': digest(policy)})))
             if generation:
                 request_id = str(uuid.uuid4())
                 c.execute('INSERT INTO generation_requests(id,episode_id,kind,idempotency_key,workflow_id) VALUES (%s,%s,\'story\',%s,%s)',
@@ -220,11 +254,200 @@ class Repository:
                       (eid, 'CREATED', Jsonb({'mode': mode, 'context_sha256': digest(snapshot)})))
             return row
 
+    def create_auto_run(self, key, request, canon_root):
+        from cloudstory.evaluation.auto_policy import validate_request
+        validate_request(request)
+        if not key.strip() or len(key) > 128:
+            raise Conflict('Valid auto-run idempotency key required')
+        provider = 'live' if request['mode'] == 'live' else 'pipeline_mock'
+        row = self.create_pipeline('autorun:' + key, request['theme'], provider, canon_root, auto_request=request)
+        return str(row['id'])
+
+    def auto_run(self, eid):
+        with connect(self.url) as c:
+            return c.execute('SELECT *,expires_at>clock_timestamp() AS unexpired FROM auto_episode_runs WHERE episode_id=%s', (eid,)).fetchone()
+
+    @staticmethod
+    def _checked_auto(c, eid, ep):
+        from cloudstory.evaluation.auto_policy import VERSION, validate_request
+        run = c.execute('SELECT *,expires_at>clock_timestamp() AS unexpired FROM auto_episode_runs WHERE episode_id=%s', (eid,)).fetchone()
+        if (not run or ep['revision'] != run['revision'] or run['policy_version'] != VERSION
+                or digest(run['policy']) != run['policy_sha256']
+                or digest(run['request']) != run['request_sha256']
+                or run['policy'].get('request_sha256') != run['request_sha256']):
+            raise Conflict('Auto-run policy/revision mismatch')
+        validate_request(run['request'])
+        if ep['provider'] != ('live' if run['request']['mode'] == 'live' else 'pipeline_mock'):
+            raise Conflict('Auto-run provider mismatch')
+        return run
+
+    def auto_guard(self, eid):
+        from cloudstory.evaluation.auto_policy import TERMINAL
+        with connect(self.url) as c:
+            ep = c.execute('SELECT * FROM episodes WHERE id=%s FOR UPDATE', (eid,)).fetchone()
+            if not ep:
+                raise KeyError(eid)
+            run = self._checked_auto(c, eid, ep)
+            if ep['status'] in TERMINAL:
+                return ep['status']
+            status, reason = None, None
+            if run['cancel_requested']:
+                status, reason = 'CANCELLED', 'OWNER_CANCELLED'
+            elif not run['unexpired']:
+                status, reason = 'BLOCKED_CONFIG', 'AUTO_GRANT_EXPIRED'
+            if status:
+                pending = c.execute("SELECT a.state FROM l2_current a JOIN l2_intents i USING(intent_id) WHERE i.episode_id=%s AND a.state IN ('CLAIMED','UNKNOWN')", (eid,)).fetchall()
+                if any(p['state'] == 'CLAIMED' for p in pending):
+                    # An accepted call may still settle after cancellation; do not invalidate its fence.
+                    return ep['status']
+                if pending:
+                    status, reason = 'UNKNOWN', 'UNRESOLVED_ATTEMPT_AT_STOP'
+                c.execute('UPDATE episodes SET status=%s WHERE id=%s', (status, eid))
+                c.execute('UPDATE auto_episode_runs SET current_stage=%s,stopped_reason=%s WHERE episode_id=%s', (status, reason, eid))
+                return status
+            return ep['status']
+
+    def auto_stage(self, eid, stage):
+        with connect(self.url) as c:
+            c.execute('SELECT id FROM episodes WHERE id=%s FOR UPDATE', (eid,))
+            c.execute('UPDATE auto_episode_runs SET current_stage=%s WHERE episode_id=%s', (stage, eid))
+
+    def finish_auto_step(self, eid, status):
+        from cloudstory.evaluation.auto_policy import TERMINAL
+        if status not in TERMINAL:
+            return status
+        with connect(self.url) as c:
+            ep = c.execute('SELECT * FROM episodes WHERE id=%s FOR UPDATE', (eid,)).fetchone()
+            run = self._checked_auto(c, eid, ep)
+            c.execute('UPDATE auto_episode_runs SET current_stage=%s,stopped_reason=CASE WHEN %s IN (\'COMPLETE\',\'CANCELLED\') THEN stopped_reason ELSE coalesce(stopped_reason,%s) END WHERE episode_id=%s', (status, status, status, eid))
+            if status == 'COMPLETE' and ep['status'] == 'COMPLETE':
+                dirty = c.execute("SELECT 1 FROM l2_current a JOIN l2_intents i USING(intent_id) WHERE i.episode_id=%s AND a.state IN ('CLAIMED','UNKNOWN')", (eid,)).fetchone()
+                if dirty or c.execute("SELECT 1 FROM operations WHERE episode_id=%s AND (outcome<>'COMPLETED' OR cost_unknown OR reservation_usd<>0)", (eid,)).fetchone():
+                    raise Conflict('Cannot finish auto run with unresolved charges')
+                released = c.execute('DELETE FROM live_experiment_slot WHERE episode_id=%s RETURNING episode_id', (eid,)).fetchone()
+                if released:
+                    c.execute("INSERT INTO episode_events(episode_id,event,details) VALUES (%s,'AUTO_SLOT_RELEASED',%s)", (eid, Jsonb({'policy_version': run['policy_version']})))
+        return status
+
+    def prepare_auto_grant(self, eid, fingerprint, *, mock=False, key_metadata=None):
+        from cloudstory.evaluation.auto_policy import REFERENCE_SHA
+        from cloudstory.evaluation.live_qc import MODEL, PROVIDER
+        from cloudstory.providers.openrouter import TEXT_MODEL, IMAGE_MODEL
+        from cloudstory.providers.live_budget import POLICY, MODE
+        from cloudstory.story.memory import freeze
+        if not re.fullmatch('[a-f0-9]{64}', fingerprint):
+            raise Conflict('Verified worker key fingerprint required')
+        with connect(self.url) as c:
+            ep = c.execute('SELECT * FROM episodes WHERE id=%s FOR UPDATE', (eid,)).fetchone()
+            run = self._checked_auto(c, eid, ep)
+            if run['cancel_requested'] or not run['unexpired'] or (mock != (run['request']['mode'] == 'mock')):
+                raise Conflict('Auto grant cancelled, expired or wrong route')
+            if ep['status'] != 'QUEUED':
+                raise Conflict('Auto grant must precede generation')
+            old = c.execute("SELECT kind,details FROM l2_events WHERE episode_id=%s AND revision=%s AND kind IN ('GRANT','REVOKE') ORDER BY id DESC LIMIT 1", (eid, run['revision'])).fetchone()
+            if old:
+                if old['kind'] == 'GRANT' and old['details'].get('auto_policy_sha256') == run['policy_sha256']:
+                    return
+                raise Conflict('Auto grant cannot replace an existing grant')
+            context = c.execute('SELECT sha256,canon_sha256 FROM episode_context WHERE episode_id=%s', (eid,)).fetchone()
+            if (context['sha256'] != run['policy']['context_sha256']
+                    or context['canon_sha256'] != run['policy']['canon_sha256']):
+                raise Conflict('Auto context changed')
+            steps = {}
+            for action in ('story', 'anchor', 'panel_02', 'panel_03', 'panel_04', 'panel_05'):
+                binding = {'account': fingerprint, 'model': TEXT_MODEL if action == 'story' else IMAGE_MODEL,
+                           'route': 'mock' if mock else 'openrouter', 'provider': 'openai',
+                           'pack_sha': REFERENCE_SHA, 'policy': POLICY, 'budget_mode': MODE,
+                           'context_sha': context['sha256'], 'image_text_mode': 'model_bubbles',
+                           'auto_policy_sha256': run['policy_sha256']}
+                steps[action] = binding
+                steps[action + '_qc'] = {**binding, 'model': MODEL, 'provider': PROVIDER}
+            steps['final_qc'] = dict(steps['story_qc'])
+            rules = {'steps': steps, 'budget_mode': MODE, 'stop_usd': run['request']['stop_usd'],
+                     'call_cap': run['request']['stop_usd'], 'month_cap': run['policy']['account_month_stop_usd'],
+                     'expires_at': run['expires_at'].isoformat(), 'data_consent': run['request']['data_consent'],
+                     'image_text_mode': 'model_bubbles', 'auto_policy_sha256': run['policy_sha256'],
+                     'execution_route': 'mock' if mock else 'openrouter', 'key_metadata_at_grant': key_metadata}
+            freeze(c, eid, run['revision'], 'may-8-auto-trial', POLICY)
+            c.execute("INSERT INTO l2_events(episode_id,revision,kind,actor,details) VALUES (%s,%s,'GRANT','policy:auto-episode/v1',%s)", (eid, run['revision'], Jsonb(rules)))
+
+    def auto_approve(self, eid, kind, media_root):
+        from cloudstory.evaluation.auto_policy import gate_evidence, VERSION
+        from cloudstory.rendering.storage import Storage
+        from cloudstory.persistence.control import money
+        with connect(self.url) as c:
+            ep = c.execute('SELECT * FROM episodes WHERE id=%s FOR UPDATE', (eid,)).fetchone()
+            run = self._checked_auto(c, eid, ep)
+            if (run['cancel_requested'] or not run['unexpired']
+                    or ep['status'] != {'story':'AWAITING_STORY_APPROVAL', 'reference':'AWAITING_STORY_APPROVAL',
+                                        'anchor':'AWAITING_ANCHOR_APPROVAL', 'final':'AWAITING_FINAL_APPROVAL'}.get(kind)):
+                raise Conflict('Auto gate is stale, stopped or expired')
+            artifacts = {a['kind']: a for a in c.execute('SELECT * FROM artifacts WHERE episode_id=%s AND revision=%s', (eid, ep['revision'])).fetchall()}
+            decision = gate_evidence(run['policy'], kind, artifacts)
+            if c.execute("SELECT 1 FROM operations WHERE episode_id=%s AND (outcome<>'COMPLETED' OR cost_unknown OR reservation_usd<>0)", (eid,)).fetchone():
+                raise Conflict('All auto gate costs must be settled and known')
+            ledger = c.execute('SELECT i.intent_id,a.* FROM l2_intents i JOIN l2_current a USING(intent_id) WHERE i.episode_id=%s AND i.revision=%s AND i.step=%s', (eid, ep['revision'], decision['qc_step'])).fetchone()
+            if not ledger or ledger['state'] != 'SETTLED':
+                raise Conflict('Settled QC receipt required for auto gate')
+            store = Storage(media_root)
+            receipt, receipt_sha = store.attempt_receipt(eid, ledger['fence'])
+            qc_content = artifacts[decision['qc_step']]['content']
+            if (receipt_sha != ledger['evidence'].get('receipt_sha') or receipt['intent'] != str(ledger['intent_id'])
+                    or receipt['request_id'] != ledger['evidence'].get('request_id')
+                    or receipt['blob'] != ledger['evidence'].get('blob') or receipt['blob'] != qc_content['blob']
+                    or money(receipt['cost']) != ledger['amount']
+                    or json.loads(store.read(eid, qc_content['blob'])) != qc_content['report']):
+                raise Conflict('QC receipt/report mismatch')
+            if 'blob' in artifacts[kind]['content']:
+                store.read(eid, artifacts[kind]['content']['blob'])
+            old = c.execute('SELECT * FROM approvals WHERE episode_id=%s AND kind=%s AND revision=%s', (eid, kind, ep['revision'])).fetchone()
+            if old:
+                if old['source'] != 'auto' or old['sha256'] != decision['artifact_sha256']:
+                    raise Conflict('Conflicting approval provenance')
+                return
+            decision.update({'action': 'AUTO_GATE_APPROVED', 'policy_sha256': run['policy_sha256'],
+                             'authorized_by': 'owner', 'receipt_sha256': receipt_sha})
+            event = c.execute("INSERT INTO l2_events(episode_id,revision,kind,actor,details) VALUES (%s,%s,'DECISION',%s,%s) RETURNING id", (eid, ep['revision'], 'policy:' + VERSION, Jsonb(decision))).fetchone()
+            c.execute("INSERT INTO approvals(episode_id,kind,revision,sha256,source,actor,policy_version,decision_id) VALUES (%s,%s,%s,%s,'auto',%s,%s,%s)", (eid, kind, ep['revision'], decision['artifact_sha256'], 'policy:' + VERSION, VERSION, event['id']))
+            if kind == 'story':
+                c.execute("UPDATE story_history SET stage='STORY_APPROVED',updated_at=now() WHERE episode_id=%s", (eid,))
+
+    def cancel_auto_run(self, eid, reason):
+        reason = reason.strip()
+        if not reason or len(reason) > 300:
+            raise Conflict('Nonblank cancellation reason required')
+        with connect(self.url) as c:
+            ep = c.execute('SELECT * FROM episodes WHERE id=%s FOR UPDATE', (eid,)).fetchone()
+            if not ep:
+                raise KeyError(eid)
+            run = self._checked_auto(c, eid, ep)
+            if ep['status'] == 'COMPLETE':
+                raise Conflict('Completed auto run cannot be cancelled')
+            if not run['cancel_requested']:
+                c.execute("UPDATE auto_episode_runs SET cancel_requested=true,stopped_reason='OWNER_CANCEL_REQUESTED' WHERE episode_id=%s", (eid,))
+                c.execute("INSERT INTO l2_events(episode_id,revision,kind,actor,details) VALUES (%s,%s,'REVOKE','owner',%s)", (eid, ep['revision'], Jsonb({'reason':reason,'scope':'auto-run'})))
+        status = self.auto_guard(eid)
+        return {'episode_id': str(eid), 'cancel_requested': True, 'status': status}
+
+    def quarantine_auto_run(self, eid):
+        with connect(self.url) as c:
+            ep = c.execute('SELECT * FROM episodes WHERE id=%s FOR UPDATE', (eid,)).fetchone()
+            run = self._checked_auto(c, eid, ep)
+            if ep['status'] == 'COMPLETE':
+                return 'COMPLETE'
+            pending = c.execute("SELECT a.* FROM l2_current a JOIN l2_intents i USING(intent_id) WHERE i.episode_id=%s AND a.state='CLAIMED'", (eid,)).fetchall()
+            for item in pending:
+                c.execute("INSERT INTO l2_attempt_events(intent_id,fence,state,amount,evidence) VALUES (%s,%s,'UNKNOWN',%s,%s)", (item['intent_id'], item['fence'], item['amount'], Jsonb({'error_type':'AutoActivityFailed'})))
+            c.execute("UPDATE operations SET outcome='UNKNOWN',cost_unknown=true WHERE episode_id=%s AND outcome='IN_FLIGHT'", (eid,))
+            c.execute("UPDATE episodes SET status='UNKNOWN' WHERE id=%s", (eid,))
+            c.execute("UPDATE auto_episode_runs SET current_stage='UNKNOWN',stopped_reason='AUTO_ACTIVITY_FAILED' WHERE episode_id=%s", (eid,))
+            return 'UNKNOWN'
+
     def create_generation_story(self, key, theme, canon_root, mode='mock'):
         provider = 'live' if mode == 'live' else 'pipeline_mock'
         return self.create_pipeline(key, theme, provider, canon_root, generation=True)
 
-    def release_live_slot(self, eid, reason):
+    def release_live_slot(self, eid, reason, *, preflight_run_id=None):
         reason = reason.strip()
         if not reason:
             raise Conflict('A non-empty abandonment reason is required')
@@ -255,7 +478,30 @@ class Repository:
             ).fetchone()
             if active_operation or active_request:
                 raise Conflict('Cannot release a live slot while an operation is in flight or has an unresolved outcome')
-            if self._dispatch_or_l2_blockers(c, eid):
+            blockers = self._dispatch_or_l2_blockers(c, eid)
+            audit = {'reason': reason, 'previous_status': episode['status']}
+            if preflight_run_id is not None:
+                if (not preflight_run_id or episode['status'] != 'BLOCKED_CONFIG'
+                        or episode['workflow_id'] != 'auto-episode-' + str(eid)
+                        or blockers != ['EPISODE_WORKFLOW_DISPATCHED']):
+                    raise Conflict('Not a dispatched blocked auto preflight')
+                clean = c.execute('''SELECT 1 FROM auto_episode_runs a
+                    JOIN workflow_starts w USING (episode_id)
+                    WHERE a.episode_id=%s AND a.revision=%s AND w.delivered
+                    AND a.current_stage='BLOCKED_CONFIG' AND NOT a.cancel_requested
+                    AND EXISTS (SELECT 1 FROM episode_events WHERE episode_id=a.episode_id
+                        AND event='LIVE_BLOCKED' AND details->>'state'='BLOCKED_CONFIG')
+                    AND NOT EXISTS (SELECT 1 FROM operations WHERE episode_id=a.episode_id)
+                    AND NOT EXISTS (SELECT 1 FROM generation_requests WHERE episode_id=a.episode_id)
+                    AND NOT EXISTS (SELECT 1 FROM l2_intents WHERE episode_id=a.episode_id)
+                    AND NOT EXISTS (SELECT 1 FROM l2_events WHERE episode_id=a.episode_id AND kind='GRANT')
+                    AND NOT EXISTS (SELECT 1 FROM artifacts WHERE episode_id=a.episode_id)
+                    FOR UPDATE OF a''', (eid, episode['revision'])).fetchone()
+                if not clean:
+                    raise Conflict('Cannot verify clean preflight before release')
+                audit['completed_auto_run_id'] = preflight_run_id
+                c.execute("UPDATE auto_episode_runs SET current_stage='CANCELLED' WHERE episode_id=%s", (eid,))
+            elif blockers:
                 raise Conflict('Cannot release a live slot with a dispatched workflow or unresolved L2 attempt')
 
             status = episode['status']
@@ -264,7 +510,7 @@ class Repository:
                 c.execute('UPDATE episodes SET status=%s WHERE id=%s', (status, eid))
             c.execute(
                 'INSERT INTO episode_events(episode_id,event,details) VALUES (%s,%s,%s)',
-                (eid, 'LIVE_SLOT_RELEASED', Jsonb({'reason': reason, 'previous_status': episode['status']})),
+                (eid, 'LIVE_SLOT_RELEASED', Jsonb(audit)),
             )
             released = c.execute(
                 'DELETE FROM live_experiment_slot WHERE id=1 AND episode_id=%s RETURNING episode_id', (eid,)
@@ -442,6 +688,7 @@ class Repository:
             ep = c.execute('SELECT * FROM episodes WHERE id=%s FOR UPDATE', (eid,)).fetchone()
             if ep is None:
                 raise KeyError(eid)
+            self._manual_only(c, eid)
             if ep['status'] == 'CANCELLED':
                 raise Conflict('Episode was abandoned; live panel generation is disabled')
             if ep['provider'] not in ('pipeline_mock', 'live'):
@@ -519,6 +766,7 @@ class Repository:
             ep = c.execute('SELECT * FROM episodes WHERE id=%s FOR UPDATE', (eid,)).fetchone()
             if ep is None:
                 raise KeyError(eid)
+            self._manual_only(c, eid)
             if ep['provider'] not in ('pipeline_mock', 'live'):
                 raise Conflict('Panel batch generation requires a generation episode')
             if ep['provider'] == 'live':
@@ -755,6 +1003,7 @@ class Repository:
             ep = c.execute('SELECT * FROM episodes WHERE id=%s FOR UPDATE', (eid,)).fetchone()
             if not ep:
                 raise KeyError(eid)
+            self._manual_only(c, eid)
             if ep['provider'] != 'live' or ep['revision'] != revision:
                 raise Conflict('Live grant requires the exact live episode revision')
             context = c.execute('SELECT sha256 FROM episode_context WHERE episode_id=%s', (eid,)).fetchone()
@@ -796,6 +1045,7 @@ class Repository:
             source = c.execute('SELECT * FROM episodes WHERE id=%s FOR UPDATE', (source_id,)).fetchone()
             if not source:
                 raise KeyError(source_id)
+            self._manual_only(c, source_id)
             previous = c.execute('SELECT * FROM episodes WHERE idempotency_key=%s', (key,)).fetchone()
             if previous:
                 event = c.execute("SELECT details FROM episode_events WHERE episode_id=%s AND event='IMAGE_DIALOGUE_FORKED'", (previous['id'],)).fetchone()
@@ -923,6 +1173,7 @@ class Repository:
             ep = c.execute('SELECT * FROM episodes WHERE id=%s FOR UPDATE', (eid,)).fetchone()
             if not ep:
                 raise KeyError(eid)
+            self._manual_only(c, eid)
             c.execute('SELECT pg_advisory_xact_lock(793247)')
             prior = c.execute("SELECT details FROM l2_events WHERE episode_id=%s AND revision=%s AND kind='DECISION' AND details->>'action'='FINAL_QC_413_RECOVERY_AUTHORIZED'", (eid, revision)).fetchone()
             request = {'source_input_sha': expected_sha, 'source_fence': str(expected_fence),
@@ -991,6 +1242,8 @@ class Repository:
             if ep['status'] in ('CANCELLED', 'COMPLETE'):
                 return ep['status']
             c.execute('UPDATE episodes SET status=%s WHERE id=%s', (state, eid))
+            if state == 'BLOCKED_CONFIG' and reason.startswith('AUTO_'):
+                c.execute('UPDATE auto_episode_runs SET stopped_reason=%s WHERE episode_id=%s', (reason, eid))
             c.execute('INSERT INTO episode_events(episode_id,event,details) VALUES (%s,%s,%s)',
                       (eid, 'LIVE_BLOCKED', Jsonb({'state': state, 'reason': reason})))
             return state
@@ -998,7 +1251,10 @@ class Repository:
     def reserve_live_operation(self, eid, action, reservation=0):
         with connect(self.url) as c:
             ep = c.execute('SELECT * FROM episodes WHERE id=%s FOR UPDATE', (eid,)).fetchone()
-            if ep['provider'] != 'live':
+            auto = c.execute('SELECT cancel_requested,expires_at>clock_timestamp() AS unexpired FROM auto_episode_runs WHERE episode_id=%s', (eid,)).fetchone()
+            if auto and (auto['cancel_requested'] or not auto['unexpired']):
+                return None
+            if ep['provider'] != 'live' and not (auto and ep['provider'] == 'pipeline_mock'):
                 raise Conflict('Live operation requires a live episode')
             if ep['status'] in ('UNKNOWN', 'CANCELLED', 'COMPLETE') or ep['status'].startswith('BLOCKED_'):
                 return None
@@ -1019,6 +1275,7 @@ class Repository:
             ep = c.execute('SELECT * FROM episodes WHERE id=%s FOR UPDATE', (eid,)).fetchone()
             if not ep:
                 raise KeyError(eid)
+            self._manual_only(c, eid)
             if ep['provider'] != 'live' or ep['revision'] != revision:
                 raise Conflict('Exact live episode revision required')
             existing = c.execute('SELECT 1 FROM workflow_starts WHERE episode_id=%s', (eid,)).fetchone()
@@ -1121,7 +1378,8 @@ class Repository:
                     content_block = True
                 c.execute('INSERT INTO story_history VALUES (%s,%s,%s,%s,%s,%s,now())',
                           (eid,ep['theme'],story['title'],story['summary'],digest(story),'DRAFT'))
-            exception = self.final_qc_recovery_decision(eid, ep['revision']) if ep['provider'] == 'live' else None
+            auto = c.execute('SELECT cancel_requested FROM auto_episode_runs WHERE episode_id=%s', (eid,)).fetchone()
+            exception = self.final_qc_recovery_decision(eid, ep['revision']) if ep['provider'] == 'live' and not auto else None
             usage = c.execute('''SELECT sum(cost_usd) AS total,
                                  bool_or(cost_unknown AND NOT (name='final_qc' AND %s)) AS unknown
                                  FROM operations WHERE episode_id=%s''', (bool(exception), eid)).fetchone()
@@ -1130,6 +1388,8 @@ class Repository:
                 status = 'BLOCKED_COST'
             if content_block:
                 status = 'BLOCKED_CONTENT'
+            if auto and auto['cancel_requested'] and not usage['unknown']:
+                status = 'CANCELLED'
             c.execute('UPDATE episodes SET status=%s WHERE id=%s', (status,eid))
             if status == 'COMPLETE':
                 c.execute("UPDATE story_history SET stage='COMPLETE',updated_at=now() WHERE episode_id=%s", (eid,))

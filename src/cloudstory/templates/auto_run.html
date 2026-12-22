@@ -1,0 +1,259 @@
+{% extends 'episodes.html' %}
+{% block title %}Auto Run · Mây Studio{% endblock %}
+{% block main %}
+<div id="console">
+  <p class="eyebrow">Auto Run · {{ policy.version }}</p>
+  {% if not eid %}
+  <h1>Tạo tập truyện tự động</h1>
+  <p>Từ chủ đề đến {{ policy.panels }} khung hình đã kiểm duyệt và tệp ZIP.</p>
+  <div class="columns">
+    <form class="card pad" id="create" autocomplete="off">
+      <fieldset id="inputs">
+        <div class="row"><label for="theme"><b>Chủ đề câu chuyện</b></label><output id="count">0 / 500</output></div>
+        <textarea id="theme" name="theme" required maxlength="500" rows="4" placeholder="Ngày xưa Mây muốn…"></textarea>
+        <fieldset><legend>Chế độ chạy</legend>
+          <div class="choices">
+            <label><input type="radio" name="mode" value="mock" checked> Mock · Không gọi AI</label>
+            <label><input type="radio" name="mode" value="live" {% if not live_enabled %}disabled{% endif %}> Live · Có phí</label>
+          </div>
+          {% if not live_enabled %}<small>Máy chủ chưa bật Live.</small>{% endif %}
+        </fieldset>
+        <label for="stop_usd"><b>Ngưỡng dừng (USD)</b></label>
+        <input type="number" required id="stop_usd" name="stop_usd" min="0" step="any" max="{{ policy.stop_usd }}" value="{{ policy.stop_usd }}">
+        <small>Lớn hơn 0 và tối đa {{ policy.stop_usd }} USD · {{ policy.budget_mode }}</small>
+        <fieldset id="consents" hidden disabled>
+          <legend>Xác nhận chạy Live</legend>
+          <p class="note note-alert">Chỉ kiểm tra ngân sách giữa các lần gọi API. Một lần gọi có thể làm tổng chi phí vượt ngưỡng.</p>
+          <label><input type="checkbox" required name="confirm_paid"> Tôi đồng ý trả phí sử dụng API.</label>
+          <label><input type="checkbox" required name="data_consent"> Tôi đồng ý gửi dữ liệu tới nhà cung cấp AI.</label>
+          <label><input type="checkbox" required name="accept_soft_overrun"> Tôi chấp nhận chi phí có thể vượt ngưỡng.</label>
+        </fieldset>
+      </fieldset>
+      <p role="alert" id="error"></p>
+      <button class="btn btn-primary" id="start">Bắt đầu Auto Run →</button>
+    </form>
+    <aside class="card pad">
+      <p class="eyebrow">Chính sách cố định</p><h2>Duyệt tự động</h2>
+      <dl>
+        <dt>Nhân vật</dt><dd>Mây · {{ policy.age }} tuổi</dd>
+        <dt>Khung hình</dt><dd>{{ policy.panels }} panel</dd>
+        <dt>Lời thoại</dt><dd>{{ policy.image_text_mode }}</dd>
+        <dt>Ngưỡng tháng</dt><dd>{{ policy.account_month_stop_usd }} USD</dd>
+        <dt>Thẩm quyền</dt><dd>{{ policy.authorized_by }}</dd>
+        <dt>Xuất bản</dt><dd>{{ policy.publication }}</dd>
+      </dl>
+      <p>Không tự chạy lại hay tự sửa khi kiểm duyệt thất bại.</p>
+      <p class="eyebrow">Quy trình</p>
+      <ol><li>Viết và duyệt kịch bản, ảnh tham chiếu</li><li>Tạo ảnh đầu và các panel, kiểm tra từng ảnh</li><li>Render, kiểm duyệt lần cuối và đóng gói ZIP</li></ol>
+    </aside>
+  </div>
+  {% else %}
+  <h1 id="title">Đang tải tập truyện…</h1>
+  <div class="row"><span><b id="mode"></b> · <code id="eid">{{ eid }}</code> <button class="btn" data-copy="eid">Sao chép ID</button></span><a href="/review/{{ eid }}">Xem Review ↗</a></div>
+  <section class="card pad summary">
+    <div class="row"><h2 role="status" id="stage">Đang kết nối…</h2><span class="pill" id="status"></span></div>
+    <progress aria-label="Số bước đã xác nhận" id="progress" value="0"></progress>
+    <div class="row"><span>Panel đạt QC <b id="qc">—</b> / {{ policy.panels }}</span><span>Chi phí đã biết <b id="cost">—</b></span><span>Ngưỡng mềm <b>{{ policy.stop_usd }} USD</b></span></div>
+    <p id="reason"></p><button hidden class="btn" id="copyError" data-copy="code">Sao chép mã lỗi</button><span hidden id="code"></span>
+    <div hidden id="result"><a class="btn btn-primary" id="zip" download>↓ Tải ZIP</a> · Chưa xuất bản<p>SHA256: <code id="hash"></code> <button class="btn" data-copy="hash">Sao chép</button></p></div>
+    <div class="row"><small id="updated"></small><button class="btn" id="refresh">Làm mới</button></div>
+    <p id="network" role="alert"></p>
+  </section>
+  <div class="columns monitor">
+    <section class="card pad"><h2>Tiến trình</h2><ol id="steps"></ol></section>
+    <section class="card pad"><h2>Nhật ký hoạt động</h2><p>Giờ ghi nhận trên trình duyệt trong phiên này. Các bước trước đó nằm trong Tiến trình.</p>
+      <ol id="logs" role="log" tabindex="0"></ol><label><input type="checkbox" id="scroll" checked> Tự cuộn</label>
+    </section>
+  </div>
+  <p role="alert" id="error"></p>
+  <button class="btn" id="cancel" disabled>Hủy Auto Run</button> <a href="/auto-run" class="btn">Tạo tập mới →</a>
+  <dialog id="confirm"><form id="cancelForm"><h2>Hủy Auto Run?</h2><p>Lần gọi đang thực hiện vẫn có thể phát sinh chi phí.</p>
+    <label for="why">Lý do hủy</label><textarea id="why" required maxlength="300">Dừng từ Auto Run Console</textarea>
+    <button type="button" class="btn" id="back">Quay lại</button> <button class="btn btn-primary">Xác nhận hủy</button>
+  </form></dialog>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const sheet = new CSSStyleSheet();
+sheet.replaceSync(`
+  #console{padding:30px 0;overflow-wrap:anywhere} #console [hidden]{display:none!important}
+  #console .columns{display:grid;grid-template-columns:1.5fr 1fr;gap:22px;align-items:start;margin:24px 0}
+  #console .monitor{grid-template-columns:1fr 1.4fr} #console .card{min-width:0}
+  #console .row,.choices{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+  #console fieldset{border:none;margin:0;padding:0;min-width:0} #console fieldset fieldset{margin:24px 0}
+  #console legend{font-weight:bold;margin-bottom:10px} #console label{display:block;margin:8px 0}
+  #console input,#console progress{accent-color:var(--green)} #console input:is([type=checkbox],[type=radio]){width:auto;min-height:0}
+  #console textarea,#stop_usd,.choices label,#confirm{border:1px solid #bcc9be;border-radius:12px;padding:14px;background:white;color:inherit;font:inherit}
+  #console textarea,#stop_usd,#start,#progress{width:100%;margin:8px 0} .choices label{flex:1;cursor:pointer}
+  .choices label:has(:checked){background:var(--soft);border-color:var(--green)} .choices label:has(:disabled){opacity:.65}
+  #console dl{display:grid;grid-template-columns:1fr 1fr;gap:12px} #console dd{margin:0;text-align:right;font-weight:600}
+  #console ol{padding-left:20px} #console li{padding:5px 0} #console .summary{margin-top:20px}
+  #console #logs,#console #steps{list-style:none;padding:0} #logs{max-height:390px;overflow:auto;font:14px/1.65 system-ui}
+  #logs li{border-bottom:1px solid var(--line)} #steps li{color:#626d66} #steps .done{color:var(--green)}
+  #steps .active{font-weight:bold;color:#245e98} #error,#network,#cancel,#reason{color:#963921}
+  #confirm{max-width:min(460px,94vw);padding:24px} #confirm::backdrop{background:#14271d80}
+  @media(max-width:760px){ #console .columns{grid-template-columns:1fr}.choices{display:block}.topbar-inner,.nav{flex-wrap:wrap}}
+`);
+document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+const byId = id => document.getElementById(id);
+const text = (id, value) => byId(id).textContent = value;
+const errors = {400:'Yêu cầu không hợp lệ.',401:'Cần đăng nhập Owner. Hãy tải lại trang.',403:'Không có quyền hoặc Live chưa bật.',404:'Không tìm thấy tập.',409:'Xung đột trạng thái. Hãy kiểm tra Review.',422:'Kiểm tra lại dữ liệu đã nhập.'};
+const post = (url, body, headers={}) => fetch(url, {method:'POST', credentials:'same-origin',
+  signal:AbortSignal.timeout(30000), headers:{'Content-Type':'application/json', ...headers}, body});
+{% if not eid %}
+const form = byId('create'), fields = form.elements, start = byId('start');
+const live = () => fields.mode.value === 'live';
+function validate(){
+  const theme = fields.theme.value.trim();
+  text('count', `${fields.theme.value.length} / 500`);
+  fields.theme.setCustomValidity(theme ? '' : 'Hãy nhập chủ đề.');
+  fields.stop_usd.setCustomValidity(fields.stop_usd.valueAsNumber > 0 ? '' : 'Ngưỡng phải lớn hơn 0.');
+  byId('consents').hidden = byId('consents').disabled = !live();
+  if(!live()) byId('consents').querySelectorAll('input').forEach(box => box.checked=false);
+  start.disabled = !form.checkValidity();
+}
+form.oninput = validate;
+validate();
+let pending = null, sending = false;
+form.onsubmit = async event => {
+  event.preventDefault();
+  if(sending) return;
+  const body = pending?.body ?? JSON.stringify({theme:fields.theme.value.trim(), mode:fields.mode.value,
+    approval_mode:'auto', budget_mode:{{ policy.budget_mode|tojson }}, stop_usd:fields.stop_usd.value,
+    confirm_paid:live() && fields.confirm_paid.checked, data_consent:live() && fields.data_consent.checked,
+    accept_soft_overrun:live() && fields.accept_soft_overrun.checked});
+  if(live() && !confirm(`Chạy Live có phí · {{ policy.panels }} panel · tự duyệt, không đăng. Ngưỡng ${fields.stop_usd.value} USD có thể bị vượt trong một lần gọi. Tiếp tục?`)) return;
+  if(!crypto.randomUUID){text('error','Cần HTTPS hoặc localhost để tạo mã yêu cầu an toàn.');return;}
+  pending ??= {body, key:crypto.randomUUID()};
+  sending = start.disabled = byId('inputs').disabled = true;
+  text('start','Đang gửi…'); text('error','');
+  try {
+    const response = await post('/api/v1/episodes/run',body,{'Idempotency-Key':pending.key});
+    if(response.status===202){
+      const result = await response.json();
+      if(!result.episode_id) throw Error();
+      location.replace('/auto-run/'+encodeURIComponent(result.episode_id));return;
+    }
+    if(!errors[response.status]) throw Error();
+    text('error',errors[response.status]);
+    if(response.status===422){
+      const detail = (await response.json()).detail;
+      const field = Array.isArray(detail) && fields.namedItem(detail[0]?.loc?.[1]);
+      if(field?.setCustomValidity) field.setCustomValidity('Máy chủ từ chối giá trị này. Hãy chỉnh lại.');
+    }
+    pending=null; byId('inputs').disabled=false; text('start','Bắt đầu Auto Run →');
+    start.disabled=false; form.reportValidity();
+  } catch {
+    text('error',`Chưa rõ kết quả. Kiểm tra Xưởng truyện trước khi gửi lại cùng mã ${pending.key}.`);
+    text('start','Gửi lại cùng mã sau khi đối soát'); start.disabled=false;
+  }
+  sending=false;
+};
+{% else %}
+const eid = {{ eid|tojson }}, terminal = new Set({{ terminal|tojson }});
+const messages = {COMPLETE:'Hoàn thành',CANCELLED:'Đã hủy',UNKNOWN:'Chưa rõ kết quả — cần đối soát, không tự chạy lại',
+  BLOCKED_COST:'Đã dừng do ngân sách',BLOCKED_CONFIG:'Đã dừng do cấu hình',BLOCKED_CONTENT:'Nội dung hoặc QC chưa đạt'};
+const clock = () => new Date().toLocaleTimeString('vi-VN');
+const diagnostics = new Map(Object.entries({
+  AUTO_LIVE_DISABLED:'Worker chưa bật Live.',
+  AUTO_KEY_MISSING:'Worker chưa có API Key OpenRouter.',
+  AUTO_KEY_FINGERPRINT_MISSING:'Worker thiếu mã SHA256 xác minh API Key OpenRouter. Kiểm tra cấu hình trước khi chạy lại.',
+  AUTO_KEY_FINGERPRINT_MISMATCH:'API Key không khớp mã SHA256 đã xác minh. Kiểm tra khóa dự án và cấu hình worker.',
+  AUTO_CONTEXT_MISMATCH:'Dữ liệu truyện không khớp bản đã duyệt.',
+  AUTO_REFERENCE_MISSING:'Không đọc được ảnh tham chiếu.',
+  AUTO_REFERENCE_MISMATCH:'Ảnh tham chiếu khác bản đã duyệt.',
+  AUTO_KEY_METADATA_FAILED:'Không xác minh được thông tin tài khoản OpenRouter.',
+  AUTO_PREFLIGHT_FAILED:'Kiểm tra cấu hình ban đầu thất bại.',
+  AUTO_GRANT_EXPIRED:'Quyền chạy tự động đã hết hạn.'
+}));
+function log(message){
+  const entry=document.createElement('li'); entry.textContent=`${clock()} · ${message}`;
+  const list=byId('logs'); list.append(entry);
+  if(byId('scroll').checked) list.scrollTop=list.scrollHeight;
+}
+let previous, stopped=false, cancelling=false;
+function render(state){
+  const auto=state.auto_run, stage=state.current_stage;
+  const artifacts=new Map(state.artifacts.filter(a=>a.revision===state.revision).map(a=>[a.kind,a]));
+  const approved=kind=>state.approvals.some(a=>a.kind===kind && a.revision===state.revision && a.sha256===artifacts.get(kind)?.sha256);
+  const passed=kind=>artifacts.has(kind) && artifacts.get(kind+'_qc')?.content?.passed===true;
+  const ready=state.status==='COMPLETE' && state.download_url===`/episodes/${eid}/artifacts/bundle`;
+  const steps=[['QUEUED','Khởi tạo tập',true],['GENERATE:story','Tạo kịch bản và kiểm tra QC',passed('story')],
+    ['APPROVE:story','Duyệt kịch bản',approved('story')],['APPROVE:reference','Duyệt ảnh tham chiếu',approved('reference')],
+    ['GENERATE:anchor','Tạo panel 01 và kiểm tra QC',passed('anchor')],['APPROVE:anchor','Duyệt ảnh đầu',approved('anchor')],
+    ...['02','03','04','05'].map(n=>['GENERATE:panel_'+n,`Tạo panel ${n} và kiểm tra QC`,passed('panel_'+n)]),
+    ['RENDER','Render bộ ảnh',artifacts.has('render_manifest')],['FINAL_QC','Kiểm tra cuối',passed('final')],
+    ['APPROVE:final','Duyệt bộ ảnh',approved('final')],['BUNDLE','Đóng gói ZIP',ready]];
+  stopped=terminal.has(state.status);
+  const active=steps.find(([key])=>key===stage);
+  const label=messages[state.status] || (auto.cancel_requested?'Đang yêu cầu dừng':stage==='GRANTED'?'Đã cấp quyền thực thi':active?.[1] || stage || 'Đang chờ xử lý');
+  text('title',state.theme); text('mode',state.provider==='live'?'LIVE · Có phí':'MOCK');
+  text('stage',label); text('status',state.status); text('qc',state.panels_qc_complete);
+  const cost=state.known_cost_usd+' USD'+(state.cost_unknown?' · Chưa đủ dữ liệu chi phí':'');
+  text('cost',cost);
+  const code=auto.stopped_reason;
+  const diagnostic=state.status==='BLOCKED_CONFIG' && diagnostics.get(code);
+  text('reason',diagnostic ? `${diagnostic} (${code})` : stopped && state.status!=='COMPLETE' ? code || '' : '');
+  byId('copyError').hidden=!diagnostic; text('code',diagnostic ? code : '');
+  if(diagnostic && previous?.code!==code) log(diagnostic);
+  byId('steps').replaceChildren();
+  const done=new Set();
+  for(const [key,name,ok] of steps){
+    const running=!stopped && key===stage && !ok;
+    const item=document.createElement('li'); item.className=ok?'done':running?'active':'';
+    item.textContent=(ok?'✓ ':running?'◉ ':'○ ')+name; byId('steps').append(item);
+    if(ok){done.add(key);if(previous && !previous.done.has(key)) log('Xong: '+name);}
+  }
+  byId('progress').max=steps.length; byId('progress').value=done.size;
+  if(previous?.cost!==cost) log('Chi phí đã biết: '+cost);
+  if(previous?.label!==label) log(label);
+  previous={done,cost,label,code};
+  byId('result').hidden=!ready;
+  if(ready){byId('zip').href=state.download_url;text('hash',state.bundle_sha256 || 'Chưa có');}
+  byId('cancel').disabled=stopped || cancelling || auto.cancel_requested;
+  if(stopped || auto.cancel_requested) byId('confirm').close();
+  text('updated','Cập nhật lúc '+clock()+(stopped?' · Đã dừng theo dõi':' · Tự động cập nhật'));
+}
+let timer,busy=false,delay=2000;
+async function poll(){
+  if(busy) return;
+  clearTimeout(timer); busy=true; byId('refresh').disabled=true;
+  let retry=true;
+  try {
+    const res=await fetch('/episodes/'+eid,{credentials:'same-origin',signal:AbortSignal.timeout(15000)});
+    if(errors[res.status]){retry=false;text('network',errors[res.status]);return;}
+    if(!res.ok) throw Error();
+    render(await res.json()); text('network',''); delay=2000;
+  }catch{
+    delay=Math.min(15000,delay*2); text('network','Chưa cập nhật được. Sẽ thử kết nối lại.');
+  }finally{
+    busy=false; byId('refresh').disabled=false;
+    if(retry && !stopped) timer=setTimeout(poll,document.hidden?15000:delay);
+  }
+}
+byId('refresh').onclick=poll;
+document.addEventListener('visibilitychange',()=>{if(!document.hidden && !stopped) poll();});
+byId('cancel').onclick=()=>byId('confirm').showModal();
+byId('back').onclick=()=>byId('confirm').close();
+byId('cancelForm').onsubmit=async event=>{
+  event.preventDefault(); const reason=byId('why').value.trim();
+  if(!reason || stopped || cancelling) return;
+  cancelling=byId('cancel').disabled=true; byId('confirm').close(); text('error','');
+  try{
+    const res=await post(`/api/v1/episodes/${eid}/run/cancel`,JSON.stringify({confirm_cancel:true,reason}));
+    if(res.status===202) log('Đã gửi yêu cầu hủy, chờ xác nhận');
+    else if(errors[res.status]){cancelling=false;text('error',errors[res.status]);}
+    else throw Error();
+  }catch{text('error','Chưa rõ kết quả hủy. Kiểm tra trạng thái trước khi thử lại.');}
+  poll();
+};
+document.querySelectorAll('[data-copy]').forEach(button=>button.onclick=async()=>{
+  try{await navigator.clipboard.writeText(byId(button.dataset.copy).textContent);button.textContent='Đã sao chép';}
+  catch{text('error','Không thể sao chép tự động. Hãy chọn mã và sao chép thủ công.');}
+});
+poll();
+{% endif %}
+</script>
+{% endblock %}

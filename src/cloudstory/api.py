@@ -11,7 +11,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
@@ -131,6 +131,7 @@ class GeneratePanelWithDialogue(BaseModel):
 class ReleaseLiveSlot(BaseModel):
     episode_id: uuid.UUID
     confirm_abandon: Literal[True]
+    reconcile_blocked_config: bool = Field(default=False, strict=True)
     reason: str = Field(min_length=1, max_length=300)
 
 
@@ -214,6 +215,49 @@ class FinalQcRecovery(BaseModel):
         return value
 
 
+class AutoEpisodeRun(BaseModel):
+    model_config = {'extra': 'forbid'}
+    theme: str = Field(min_length=1, max_length=500)
+    mode: Literal['mock', 'live'] = 'mock'
+    approval_mode: Literal['auto']
+    confirm_paid: bool = Field(default=False, strict=True)
+    data_consent: bool = Field(default=False, strict=True)
+    budget_mode: Literal['stop-between-calls'] = 'stop-between-calls'
+    stop_usd: Decimal = Field(gt=0, le=Decimal('.50'), allow_inf_nan=False)
+    accept_soft_overrun: bool = Field(default=False, strict=True)
+
+    @field_validator('theme')
+    @classmethod
+    def valid_theme(cls, value):
+        return validate_theme_text(value)
+
+    @model_validator(mode='after')
+    def validate_policy_consent(self):
+        from cloudstory.evaluation.auto_policy import validate_request
+        validate_request(self.model_dump(mode='json'))
+        return self
+
+
+class CancelAutoRun(BaseModel):
+    model_config = {'extra': 'forbid'}
+    confirm_cancel: Literal[True]
+    reason: str = Field(min_length=1, max_length=300)
+
+    @field_validator('confirm_cancel', mode='before')
+    @classmethod
+    def explicit_cancel(cls, value):
+        if value is not True:
+            raise ValueError('Explicit boolean cancellation required')
+        return value
+
+    @field_validator('reason')
+    @classmethod
+    def nonblank_reason(cls, value):
+        if not value.strip():
+            raise ValueError('A cancellation reason is required')
+        return value.strip()
+
+
 @app.exception_handler(Conflict)
 async def conflict(request, exc):
     from fastapi.responses import JSONResponse
@@ -249,6 +293,25 @@ def generate_story(body: GenerateStory, idempotency_key: Annotated[str, Header(m
             'workflow_id': request['workflow_id'], 'status': request['status'],
             'review_url': '/review/' + str(row['id']),
              'provider': 'live' if body.mode == 'live' else 'mock'}
+
+
+@app.post('/api/v1/episodes/run', status_code=202, dependencies=[Depends(owner_authenticated)])
+def run_auto_episode(body: AutoEpisodeRun,
+                     idempotency_key: Annotated[str, Header(min_length=1, max_length=128)]):
+    if body.mode == 'live' and not settings.live_enabled:
+        raise HTTPException(403, 'Live generation disabled')
+    spec = body.model_dump(mode='json')
+    spec['stop_usd'] = str(body.stop_usd.normalize())
+    eid = repo.create_auto_run(idempotency_key, spec, settings.canon_root)
+    row = repo.get(eid)
+    return {'episode_id': eid, 'status': row['status'], 'approval_mode': 'auto',
+            'policy_version': row['policy_version'], 'status_url': f'/episodes/{eid}',
+            'download_url': row['download_url']}
+
+
+@app.post('/api/v1/episodes/{eid}/run/cancel', status_code=202, dependencies=[Depends(owner_authenticated)])
+def cancel_auto_episode(eid: uuid.UUID, body: CancelAutoRun):
+    return repo.cancel_auto_run(str(eid), body.reason)
 
 
 @app.post('/api/v1/episodes/{eid}/panels/generate-all', status_code=202)
@@ -413,9 +476,34 @@ def abandon_episode(eid: uuid.UUID, body: AbandonEpisode):
     return repo.abandon_episode(str(eid), body.revision, body.reason)
 
 
+async def _completed_preflight(eid):
+    from temporalio.client import Client, WorkflowExecutionStatus
+    client = await Client.connect(settings.temporal_address)
+    workflow_id = 'auto-episode-' + eid
+    handle = client.get_workflow_handle(workflow_id)
+    description = await handle.describe()
+    if (description.workflow_type != 'AutoEpisodeWorkflow' or not description.run_id or
+            description.status != WorkflowExecutionStatus.COMPLETED):
+        raise Conflict('Auto workflow not completed')
+    pinned = client.get_workflow_handle(workflow_id, run_id=description.run_id)
+    if (await pinned.result(follow_runs=False) != 'BLOCKED_CONFIG' or
+            (await handle.describe()).run_id != description.run_id):
+        raise Conflict('Auto workflow outcome not reconciled')
+    return description.run_id
+
+
 @app.post('/api/v1/live-slots/release', dependencies=[Depends(owner_authenticated)])
 def release_live_slot(body: ReleaseLiveSlot):
-    result = repo.release_live_slot(str(body.episode_id), body.reason)
+    eid = str(body.episode_id)
+    if body.reconcile_blocked_config:
+        import asyncio
+        try:
+            run_id = asyncio.run(asyncio.wait_for(_completed_preflight(eid), timeout=10))
+        except Exception:
+            raise Conflict('Cannot confirm completed BLOCKED_CONFIG workflow') from None
+        result = repo.release_live_slot(eid, body.reason, preflight_run_id=run_id)
+    else:
+        result = repo.release_live_slot(eid, body.reason)
     return {'episode_id': str(body.episode_id), 'slot': 'released', 'episode_status': result['status'],
             'history_retained': True}
 
@@ -428,6 +516,30 @@ def review(request: Request):
 @app.get('/review/{eid}', response_class=HTMLResponse)
 def episode(request: Request, eid: uuid.UUID):
     return templates.TemplateResponse(request=request, name='episode.html', context={'episode': get(eid)})
+
+
+@app.get('/auto-run', response_class=HTMLResponse, dependencies=[Depends(owner_authenticated)])
+def auto_console(request: Request):
+    from cloudstory.evaluation.auto_policy import policy_snapshot
+    from cloudstory.providers.live_budget import MAX_STOP_USD
+
+    defaults = AutoEpisodeRun(theme='Preview', approval_mode='auto', stop_usd=MAX_STOP_USD)
+    policy = policy_snapshot(defaults.model_dump(mode='json'), '', '')
+    return templates.TemplateResponse(request=request, name='auto_run.html', context={
+        'eid': None, 'policy': policy, 'live_enabled': settings.live_enabled,
+    })
+
+
+@app.get('/auto-run/{eid}', response_class=HTMLResponse, dependencies=[Depends(owner_authenticated)])
+def auto_monitor(request: Request, eid: uuid.UUID):
+    from cloudstory.evaluation.auto_policy import TERMINAL
+
+    run = repo.auto_run(str(eid))
+    if not run:
+        raise HTTPException(404, 'Auto Run not found')
+    return templates.TemplateResponse(request=request, name='auto_run.html', context={
+        'eid': str(eid), 'policy': run['policy'], 'terminal': sorted(TERMINAL),
+    })
 
 
 @app.get('/manual', response_class=HTMLResponse)

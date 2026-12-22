@@ -82,6 +82,7 @@ def live_pipeline_step(eid, repo, settings, client=None, requested_action=None):
     rules = repo.live_grant(eid, row['revision'])
     if not rules:
         return 'WAITING'  # Grant approval is independent of G1-G4.
+    auto = repo.auto_run(eid)
     context = repo.context(eid)
     artifacts = {a['kind']: a for a in row['artifacts'] if a['revision'] == row['revision']}
     store = Storage(settings.media_root)
@@ -145,6 +146,8 @@ def live_pipeline_step(eid, repo, settings, client=None, requested_action=None):
                 images = [store.read(eid, p['rendered']) for p in manifest['panels']]
                 license_text = Path(settings.font_path).with_name('OFL.txt').read_bytes()
                 raw = bundle(manifest, images, license_text, artifacts['final']['sha256'])
+                if auto:
+                    verify_auto_bundle(raw, manifest, artifacts['final']['sha256'])
                 blob = store.put(eid, 'bundle', raw)
                 return repo.settle(eid, action, {'bundle': {'blob': blob,
                                    'final_sha256': artifacts['final']['sha256']}}, next_status='COMPLETE')
@@ -158,12 +161,18 @@ def live_pipeline_step(eid, repo, settings, client=None, requested_action=None):
                 outputs[f'render_{number:02d}'] = {'blob': blob, 'raw': raw_blob, **metadata}
                 panels.append({'sequence': number, 'raw': raw_blob, 'rendered': blob, 'text': metadata['text'],
                                'font_sha256': metadata['font_sha256'], 'renderer_version': metadata['renderer_version']})
-            outputs['render_manifest'] = {'episode_id': str(eid), 'revision': row['revision'], 'provider': 'live',
+            outputs['render_manifest'] = {'episode_id': str(eid), 'revision': row['revision'], 'provider': row['provider'],
                 'story': artifacts['story']['content'], 'story_sha256': artifacts['story']['sha256'],
                 'reference': artifacts['reference']['content'], 'context_sha256': context['sha256'],
                 'canon_sha256': context['canon_sha256'], 'panels': panels,
                 'caption': artifacts['story']['content']['title'] + '\nẢnh tạo bằng AI; chờ owner duyệt.',
                 'publication': 'NOT_PUBLISHED'}
+            if auto:
+                outputs['render_manifest']['automation'] = {
+                    'approval_mode': 'auto', 'policy_version': auto['policy_version'],
+                    'policy_sha256': auto['policy_sha256'], 'authorized_by': auto['authorized_by'],
+                    'execution_route': rules['execution_route']}
+                outputs['render_manifest']['caption'] = artifacts['story']['content']['title'] + '\nẢnh tạo bằng AI; tự duyệt theo auto-episode/v1; chưa đăng.'
             return repo.settle(eid, action, outputs, next_status='FINAL_QC_PENDING')
         except Exception:
             repo.quarantine(eid, action)
@@ -254,6 +263,12 @@ def live_pipeline_step(eid, repo, settings, client=None, requested_action=None):
     else:
         try:
             reserve = remaining_reservation(spending['spent'], rules['stop_usd'], unresolved=spending['unresolved'])
+            if auto:
+                from cloudstory.persistence.control import account_usage
+                from cloudstory.providers.live_budget import account_reservation
+                usage = account_usage(repo.url, binding['account'], strict=True)
+                reserve = account_reservation(spending['spent'], rules['stop_usd'], usage['spent'],
+                                              rules['month_cap'], unresolved=usage['blocked'])
             if action == 'final_recovery_qc':
                 reserve = min(reserve, money(rules['call_cap']))
         except ValueError:
@@ -282,7 +297,9 @@ def live_pipeline_step(eid, repo, settings, client=None, requested_action=None):
             report, passed = validate_qc(result.content, stage, sequence, expected_dialogue=expected)
             raw_target = artifacts['render_manifest'] if stage == 'final' else artifacts[target]
             qc_content = {'blob': blob, 'report': report, 'passed': passed, 'model': QC_MODEL,
-                          'target_sha256': raw_target['sha256'], 'input_sha256': digest(inputs)}
+                           'target_sha256': raw_target['sha256'], 'input_sha256': digest(inputs)}
+            if auto:
+                qc_content['execution_route'] = rules['execution_route']
             outputs = {'final_qc' if action == 'final_recovery_qc' else action: qc_content}
             if stage == 'final':
                 manifest = dict(raw_target['content'])
@@ -320,8 +337,11 @@ def live_pipeline_step(eid, repo, settings, client=None, requested_action=None):
             image = png_image(result.content)
             if image.width * 3 != image.height * 2:
                 raise ValueError('Provider image is not 2:3')
-            outputs = {action: {'blob': blob, 'panel': sequence, 'model': IMAGE_MODEL, 'provider': 'live',
+            outputs = {action: {'blob': blob, 'panel': sequence, 'model': IMAGE_MODEL, 'provider': row['provider'],
                                'dialogue_in_image': model_bubbles, 'request_id': result.request_id, **inputs}}
+        if auto:
+            for content in outputs.values():
+                content['execution_route'] = rules['execution_route']
         return outputs, action.upper() + '_QC_PENDING'
 
     try:
@@ -332,3 +352,92 @@ def live_pipeline_step(eid, repo, settings, client=None, requested_action=None):
         next_status = 'BLOCKED_CONTENT'
     # Projection failure must not be mistaken for malformed provider content or settled twice.
     return repo.settle(eid, action, outputs, result.cost_usd, result.request_id, next_status)
+
+
+def verify_auto_bundle(raw, manifest, approved_sha):
+    import io
+    import zipfile
+    from cloudstory.rendering.renderer import png_image
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        expected = [f'panel_{n:02d}.png' for n in range(1, 6)] + [
+            'manifest.json', 'story.json', 'usage.json', 'caption.txt', 'font-OFL.txt']
+        if archive.namelist() != expected or archive.testzip() is not None:
+            raise ValueError('Invalid auto ZIP contents/CRC')
+        if sha256(archive.read('manifest.json')) != approved_sha or json.loads(archive.read('manifest.json')) != manifest:
+            raise ValueError('Auto ZIP approval mismatch')
+        if (json.loads(archive.read('story.json')) != manifest['story']
+                or json.loads(archive.read('usage.json')) != manifest['usage']
+                or manifest['publication'] != 'NOT_PUBLISHED' or manifest['usage']['cost_unknown']):
+            raise ValueError('Auto ZIP usage/story/publication mismatch')
+        if len(manifest['panels']) != 5:
+            raise ValueError('Five auto images required')
+        for n, panel in enumerate(manifest['panels'], 1):
+            image = archive.read(f'panel_{n:02d}.png')
+            if (panel['sequence'] != n or sha256(image) != panel['rendered']['sha256']
+                    or panel['rendered']['sha256'] != panel['raw']['sha256']
+                    or panel['renderer_version'] != 'image-dialogue/v1'):
+                raise ValueError('Auto export changed image bytes/order')
+            size = png_image(image).size
+            if size[0] * 3 != size[1] * 2:
+                raise ValueError('Invalid auto image dimensions')
+
+
+def auto_pipeline_step(eid, repo, settings, client=None):
+    """No HTTP recursion or secondary orchestrator; at most one paid call per phase."""
+    from dataclasses import replace
+    from cloudstory.evaluation.auto_policy import TERMINAL, REFERENCE_SHA, next_action
+    status = repo.auto_guard(eid)
+    if status in TERMINAL:
+        return repo.finish_auto_step(eid, status)
+    run = repo.auto_run(eid)
+    row = repo.get(eid)
+    reason = 'AUTO_PREFLIGHT_FAILED'
+    try:
+        context = repo.context(eid)
+        if context['sha256'] != run['policy']['context_sha256']:
+            reason = 'AUTO_CONTEXT_MISMATCH'
+            raise ValueError('Auto context mismatch')
+        mock = run['request']['mode'] == 'mock'
+        if not mock and not settings.live_enabled:
+            reason = 'AUTO_LIVE_DISABLED'
+            raise ValueError('Live is disabled')
+        rules = repo.live_grant(eid, row['revision'])
+        if not rules:
+            provider = client or OpenRouterClient(live=True)
+            fingerprint = sha256(('auto-mock:' + eid).encode()) if mock else settings.openrouter_key_fingerprint
+            provider.verify_fingerprint(fingerprint)
+            reason = 'AUTO_REFERENCE_MISSING'
+            if sha256(Path(settings.reference_path).read_bytes()) != REFERENCE_SHA:
+                reason = 'AUTO_REFERENCE_MISMATCH'
+                raise ValueError('Auto reference mismatch')
+            reason = 'AUTO_KEY_METADATA_FAILED'
+            metadata = None if mock else provider.key_metadata()
+            if metadata is not None:
+                money(metadata.get('usage'))
+            reason = 'AUTO_PREFLIGHT_FAILED'
+            repo.prepare_auto_grant(eid, fingerprint, mock=mock, key_metadata=metadata)
+            repo.auto_stage(eid, 'GRANTED')
+            return 'QUEUED'
+    except (ValueError, OSError, OpenRouterError) as exc:
+        if isinstance(exc, OpenRouterError) and exc.config_code in (
+                'AUTO_KEY_MISSING', 'AUTO_KEY_FINGERPRINT_MISSING', 'AUTO_KEY_FINGERPRINT_MISMATCH'):
+            reason = exc.config_code
+        return repo.finish_auto_step(eid, repo.live_block(eid, 'BLOCKED_CONFIG', reason))
+    artifacts = {a['kind']: a for a in row['artifacts'] if a['revision'] == row['revision']}
+    approved = {a['kind'] for a in row['approvals'] if a['source'] == 'auto'
+                and a['policy_version'] == run['policy_version'] and a['revision'] == row['revision']
+                and a['kind'] in artifacts and a['sha256'] == artifacts[a['kind']]['sha256']}
+    phase, target = next_action(artifacts, approved)
+    repo.auto_stage(eid, f'{phase}:{target}' if target else phase)
+    if phase == 'APPROVE':
+        try:
+            repo.auto_approve(eid, target, settings.media_root)
+        except (ValueError, KeyError, OSError):
+            return repo.finish_auto_step(eid, repo.live_block(eid, 'BLOCKED_CONTENT', 'AUTO_GATE_REFUSED'))
+        return repo.get(eid)['status']
+    if phase == 'RENDER':
+        repo.mark_review_ready(eid)
+    effective = replace(settings, live_enabled=True) if mock else settings
+    result = live_pipeline_step(eid, repo, effective, client,
+                                requested_action=target if phase == 'GENERATE' else None)
+    return repo.finish_auto_step(eid, result)

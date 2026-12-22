@@ -14,7 +14,9 @@ from cloudstory.persistence.repository import Repository
 from cloudstory.workflows.activities import (
     advance_episode, process_generation_request, create_daily_story_request,
     create_daily_panel_request, finish_daily_episode, panel_batch_next_step,
+    advance_auto_episode, quarantine_auto_episode,
 )
+from cloudstory.workflows.auto import AutoEpisodeWorkflow
 from cloudstory.workflows.definitions import (
     EpisodeWorkflow, StoryGenerationWorkflow, PanelGenerationWorkflow,
     PanelBatchGenerationWorkflow, DailyGenerationWorkflow,
@@ -28,7 +30,8 @@ async def dispatch_once(client, settings, repo):
             continue
         try:
             await client.start_workflow(
-                EpisodeWorkflow.run, str(row['id']), id=row['workflow_id'],
+                AutoEpisodeWorkflow.run if row.get('auto_run') else EpisodeWorkflow.run,
+                str(row['id']), id=row['workflow_id'],
                 task_queue=settings.task_queue,
                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE)
         except WorkflowAlreadyStartedError:
@@ -86,9 +89,10 @@ async def main():
     with ThreadPoolExecutor(max_workers=4) as executor:
         async with Worker(client, task_queue=settings.task_queue,
                           workflows=[EpisodeWorkflow, StoryGenerationWorkflow, PanelGenerationWorkflow,
-                                     PanelBatchGenerationWorkflow, DailyGenerationWorkflow],
+                                      PanelBatchGenerationWorkflow, DailyGenerationWorkflow, AutoEpisodeWorkflow],
                           activities=[advance_episode, process_generation_request, create_daily_story_request,
-                                      create_daily_panel_request, finish_daily_episode, panel_batch_next_step],
+                                      create_daily_panel_request, finish_daily_episode, panel_batch_next_step,
+                                      advance_auto_episode, quarantine_auto_episode],
                           activity_executor=executor):
             await dispatch(client, settings)
 

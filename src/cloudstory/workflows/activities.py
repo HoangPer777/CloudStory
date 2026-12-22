@@ -22,11 +22,78 @@ def advance_episode(eid: str) -> str:
     settings = Settings.load()
     repo = Repository(settings.database_url)
     row = repo.get(eid)
+    if repo.auto_run(eid):
+        raise ValueError('Auto episodes require their dedicated orchestrator')
     if row['status'] == 'CANCELLED':
         return 'CANCELLED'
     if row['provider'] == 'mock':
         return repo.step(eid)
     return pipeline_step(eid, repo, settings)
+
+
+@activity.defn
+def advance_auto_episode(eid: str) -> str:
+    from cloudstory.config import Settings
+    from cloudstory.persistence.repository import Repository
+    from cloudstory.workflows.live import auto_pipeline_step
+    settings = Settings.load()
+    repo = Repository(settings.database_url)
+    run = repo.auto_run(eid)
+    if not run:
+        raise ValueError('Auto-run consent missing')
+    client = AutoFixtureProvider(eid) if run['request']['mode'] == 'mock' else None
+    return auto_pipeline_step(eid, repo, settings, client)
+
+
+@activity.defn
+def quarantine_auto_episode(eid: str) -> str:
+    from cloudstory.config import Settings
+    from cloudstory.persistence.repository import Repository
+    return Repository(Settings.load().database_url).quarantine_auto_run(eid)
+
+
+class AutoFixtureProvider:
+    """Explicit zero-network mock. Reports/images are fixtures, NOT real model QC."""
+    def __init__(self, eid=None):
+        self.eid = eid
+
+    def verify_fingerprint(self, expected):
+        import hashlib
+        if not self.eid or expected != hashlib.sha256(('auto-mock:' + self.eid).encode()).hexdigest():
+            raise ValueError('Mock fingerprint mismatch')
+
+    def generate_story(self, instruction, prompt):
+        import json
+        from uuid import uuid4
+        from cloudstory.providers.openrouter import ProviderResult
+        return ProviderResult(json.dumps(mock_story('Auto fixture ' + uuid4().hex), ensure_ascii=False),
+                              None, 0.0, 'mock-story-' + uuid4().hex, 'stop')
+
+    def generate_panel(self, prompt, reference_path):
+        import io
+        from uuid import uuid4
+        from PIL import Image
+        from cloudstory.providers.openrouter import ProviderResult
+        stream = io.BytesIO()
+        Image.new('RGB', (512, 768), '#EEDFC8').save(stream, format='PNG')
+        return ProviderResult(stream.getvalue(), 'image/png', 0.0, 'mock-image-' + uuid4().hex)
+
+    def review(self, instruction, evidence, images):
+        import json
+        from uuid import uuid4
+        from cloudstory.evaluation.live_qc import VERSION, TEXT_VERSION, STORY_AXES, IMAGE_AXES
+        from cloudstory.providers.openrouter import ProviderResult
+        data = json.loads(evidence)
+        stage, sequence = data['stage'], data['sequence']
+        report = {'schema_version': VERSION if stage == 'story' else TEXT_VERSION,
+                  'stage': stage, 'sequence': sequence, 'hard_fail': False, 'uncertain': False,
+                  'scores': {axis: 18 if stage == 'story' else 4 for axis in (STORY_AXES if stage == 'story' else IMAGE_AXES)},
+                  'evidence': [{'sequence': n, 'note': 'MOCK fixture only; no model/pixel quality claim'}
+                               for n in ([sequence] if stage == 'panel' else range(1, 6))], 'defects': []}
+        if stage != 'story':
+            panels = data['story']['panels'] if stage == 'final' else [data['story']['panels'][sequence-1]]
+            report['transcriptions'] = [{'sequence': p['sequence'], 'text': '\n'.join(line['text'] for line in p['dialogue'])} for p in panels]
+        return ProviderResult(json.dumps(report, ensure_ascii=False), None, 0.0, 'mock-qc-' + uuid4().hex, 'stop')
 
 
 @activity.defn
