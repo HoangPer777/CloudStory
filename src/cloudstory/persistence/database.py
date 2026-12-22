@@ -40,6 +40,14 @@ def migrate():
         if not conn.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (name,)).fetchone():
             conn.execute((Path('/app/migrations') / name).read_text(encoding='utf-8'))
             conn.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (name,))
+        name = '008_auto_episode_runs.sql'
+        if not conn.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (name,)).fetchone():
+            conn.execute((Path('/app/migrations') / name).read_text(encoding='utf-8'))
+            conn.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (name,))
+        name = '009_daily_campaigns.sql'
+        if not conn.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (name,)).fetchone():
+            conn.execute((Path('/app/migrations') / name).read_text(encoding='utf-8'))
+            conn.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (name,))
         conn.execute(sql.SQL('ALTER ROLE cloudstory_app PASSWORD {}').format(
             sql.Literal(os.environ['CLOUDSTORY_DB_PASSWORD'])))
         conn.execute('GRANT USAGE ON SCHEMA public TO cloudstory_app')
@@ -51,6 +59,15 @@ def migrate():
                      'l2_intents, l2_attempt_events, l2_events FROM cloudstory_app')
         conn.execute('REVOKE INSERT, UPDATE, DELETE ON l2_current FROM cloudstory_app')
         conn.execute('GRANT UPDATE ON story_history TO cloudstory_app')
+        conn.execute('REVOKE UPDATE, DELETE, TRUNCATE ON auto_episode_runs FROM cloudstory_app')
+        conn.execute('GRANT UPDATE(current_stage,cancel_requested,stopped_reason) ON auto_episode_runs TO cloudstory_app')
+        conn.execute('REVOKE UPDATE, DELETE, TRUNCATE ON daily_campaigns,campaign_days,campaign_batches, '
+                     'campaign_calls,campaign_call_events,narrative_records,narrative_vectors,campaign_events FROM cloudstory_app')
+        conn.execute('REVOKE INSERT, UPDATE, DELETE ON campaign_current FROM cloudstory_app')
+        conn.execute('GRANT UPDATE(state,reason) ON daily_campaigns TO cloudstory_app')
+        conn.execute('GRANT UPDATE(state,episode_id,idea_id,reason,delivered) ON campaign_days TO cloudstory_app')
+        conn.execute('GRANT UPDATE(done) ON campaign_batches TO cloudstory_app')
+        conn.execute('GRANT UPDATE(state) ON narrative_records TO cloudstory_app')
         conn.execute('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO cloudstory_app')
 
 

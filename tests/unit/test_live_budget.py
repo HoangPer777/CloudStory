@@ -10,11 +10,20 @@ os.environ.setdefault('CLOUDSTORY_REVIEW_TOKEN', 'test-only-review-token-at-leas
 
 from fastapi.testclient import TestClient
 import cloudstory.api as api_module
-from cloudstory.providers.live_budget import MODE, amount, stop_threshold, remaining_reservation
+from cloudstory.providers.live_budget import MODE, amount, stop_threshold, remaining_reservation, account_reservation
 from cloudstory.providers.openrouter import OpenRouterClient
 
 
 class LiveBudgetTests(unittest.TestCase):
+    def test_auto_reservation_respects_account_carryover(self):
+        self.assertEqual(account_reservation('0', '.5', '.17', '.5'), Decimal('.33'))
+        self.assertEqual(account_reservation('.45', '.5', '.17', '.5'), Decimal('.05'))
+
+    def test_auto_account_exhaustion_and_unknown_do_not_reset(self):
+        for spent, unresolved in (('.50', False), ('.51', False), ('.1', True)):
+            with self.assertRaises(ValueError):
+                account_reservation('0', '.5', spent, '.5', unresolved=unresolved)
+
     def test_story_output_allowance_is_8k_without_dropping_system_or_route_guards(self):
         client = OpenRouterClient(api_key='test-only', live=True)
         with patch.object(client, '_post_json', return_value={

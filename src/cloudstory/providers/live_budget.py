@@ -33,3 +33,15 @@ def remaining_reservation(spent, threshold, *, unresolved=False):
     if remaining <= 0:
         raise ValueError('Stop threshold reached; no further paid request allowed')
     return remaining
+
+
+def account_reservation(spent, threshold, account_spent, account_threshold, *, unresolved=False):
+    """Both scopes apply; a new run never resets account-wide spending."""
+    episode_room = remaining_reservation(spent, threshold, unresolved=unresolved)
+    account_room = remaining_reservation(account_spent, account_threshold, unresolved=unresolved)
+    return min(episode_room, account_room)
+
+
+def daily_reservation(day_spent, day_limit, month_spent, month_limit, *, unresolved=False):
+    return min(remaining_reservation(day_spent, day_limit, unresolved=unresolved),
+               remaining_reservation(month_spent, month_limit, unresolved=unresolved), MAX_STOP_USD)

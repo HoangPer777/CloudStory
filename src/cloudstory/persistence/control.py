@@ -39,6 +39,44 @@ def chargeable_attempt(alias):
         AND r.details->>'source_fence'={alias}.fence::text))"""
 
 
+def _account_usage(conn, account, *, strict=False):
+    episode = conn.execute('''SELECT coalesce(sum(c.amount),0) AS spent,
+        coalesce(bool_or(c.state='UNKNOWN'),false) AS blocked,
+        coalesce(bool_or(c.state='CLAIMED'),false) AS in_flight FROM l2_current c
+        JOIN l2_attempt_events a USING(intent_id,fence)
+        WHERE a.state='CLAIMED' AND a.evidence->>'account'=%s
+        AND (c.state IN ('CLAIMED','UNKNOWN') OR c.created_at >=
+        date_trunc('month',now(),'Asia/Ho_Chi_Minh')) AND '''
+        + ('true' if strict else chargeable_attempt('c')), (account,)).fetchone()
+    planning = conn.execute('''SELECT coalesce(sum(c.amount),0) AS spent,
+        coalesce(bool_or(c.state='UNKNOWN'),false) AS blocked,
+        coalesce(bool_or(c.state='CLAIMED'),false) AS in_flight
+        FROM campaign_current c JOIN campaign_calls p ON p.id=c.call_id
+        WHERE p.account=%s AND (c.state IN ('CLAIMED','UNKNOWN') OR c.created_at >=
+        date_trunc('month',now(),'Asia/Ho_Chi_Minh'))''', (account,)).fetchone()
+    return {'spent': episode['spent'] + planning['spent'],
+            'blocked': episode['blocked'] or planning['blocked'],
+            'in_flight': episode['in_flight'] or planning['in_flight']}
+
+
+def _account_day_usage(conn, account, day):
+    """Actual ledger timestamps govern day spending, never a caller's campaign label."""
+    return conn.execute('''SELECT coalesce(sum(amount),0) AS spent FROM (
+        SELECT c.amount,c.created_at FROM l2_current c
+        JOIN l2_attempt_events a USING(intent_id,fence)
+        WHERE a.state='CLAIMED' AND a.evidence->>'account'=%s
+        UNION ALL
+        SELECT c.amount,c.created_at FROM campaign_current c
+        JOIN campaign_calls p ON p.id=c.call_id WHERE p.account=%s
+        ) charges WHERE (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date=%s''',
+        (account, account, day)).fetchone()['spent']
+
+
+def account_usage(url, account, *, strict=False):
+    with connect(url) as conn:
+        return _account_usage(conn, account, strict=strict)
+
+
 def _check_grant(conn, eid, revision, step, binding, reserve):
     # Serialize the account-wide check, including reservations by other episodes.
     conn.execute('SELECT pg_advisory_xact_lock(793247)')
@@ -48,6 +86,15 @@ def _check_grant(conn, eid, revision, step, binding, reserve):
     if not grant or grant['kind'] != 'GRANT':
         raise Conflict('Missing or revoked grant')
     rules = grant['details']
+    auto = conn.execute('SELECT *,expires_at>clock_timestamp() AS unexpired FROM auto_episode_runs WHERE episode_id=%s', (eid,)).fetchone()
+    if auto:
+        from cloudstory.persistence.repository import digest
+        if (auto['cancel_requested'] or not auto['unexpired'] or auto['revision'] != revision
+                or digest(auto['policy']) != auto['policy_sha256']
+                or rules.get('auto_policy_sha256') != auto['policy_sha256']
+                or binding.get('auto_policy_sha256') != auto['policy_sha256']
+                or rules.get('final_qc_recovery')):
+            raise Conflict('Auto-run stopped, expired or policy/grant mismatch')
     route = binding.get('route') if binding else None
     if (not binding or route not in ('mock', 'openrouter')
             or not all(binding.get(k) for k in ('account', 'model', 'route', 'pack_sha', 'policy'))
@@ -72,18 +119,20 @@ def _check_grant(conn, eid, revision, step, binding, reserve):
                            rules.get('expires_at'))).fetchone()
     if not valid:
         raise Conflict('Expired grant, blocked episode or incompatible provider')
-    usage = conn.execute('''SELECT coalesce(sum(c.amount),0) AS spent,
-                            bool_or(c.state='UNKNOWN') AS blocked,
-                            bool_or(c.state='CLAIMED') AS in_flight FROM l2_current c
-                            JOIN l2_attempt_events a USING(intent_id,fence)
-                            WHERE a.state='CLAIMED' AND a.evidence->>'account'=%s
-                            AND (c.state IN ('CLAIMED','UNKNOWN') OR c.created_at >=
-                             date_trunc('month', now(), 'Asia/Ho_Chi_Minh')) AND '''
-                         + chargeable_attempt('c'), (binding['account'],)).fetchone()
+    usage = _account_usage(conn, binding['account'], strict=bool(auto))
+    if auto:
+        from cloudstory.providers.live_budget import account_reservation
+        spent = conn.execute('SELECT coalesce(sum(a.amount),0) AS amount FROM l2_current a JOIN l2_intents i USING(intent_id) WHERE i.episode_id=%s', (eid,)).fetchone()['amount']
+        try:
+            reserve = min(reserve, account_reservation(spent, rules['stop_usd'], usage['spent'],
+                                                      rules['month_cap'], unresolved=usage['blocked']))
+        except ValueError:
+            raise Conflict('Auto-run account allowance unavailable') from None
     if (reserve <= 0 or reserve > money(rules.get('call_cap')) or usage['blocked']
             or (route == 'openrouter' and usage['in_flight'])
             or usage['spent'] + reserve > money(rules.get('month_cap'))):
         raise Conflict('Unresolved attempt or budget limit')
+    return reserve
 
 
 def claim(url, eid, revision, step, input_sha, reserve, *, binding=None):
@@ -103,7 +152,7 @@ def claim(url, eid, revision, step, input_sha, reserve, *, binding=None):
             if not conn.execute("SELECT 1 FROM episodes WHERE id=%s AND provider='mock'", (eid,)).fetchone():
                 raise Conflict('Missing grant binding')
         else:
-            _check_grant(conn, eid, revision, step, binding, reserve)
+            reserve = _check_grant(conn, eid, revision, step, binding, reserve)
         usage = conn.execute('''SELECT sum(c.amount) AS amount,bool_or(c.state='UNKNOWN') AS blocked
                                 FROM l2_current c JOIN l2_intents i USING(intent_id)
                                  WHERE i.episode_id=%s AND ''' + chargeable_attempt('c'), (eid,)).fetchone()

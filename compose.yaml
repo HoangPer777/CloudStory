@@ -35,7 +35,7 @@ services:
     init: true
 
   foundation-db:
-    image: postgres:17.7
+    image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
     environment:
       POSTGRES_USER: cloudstory_owner
       POSTGRES_DB: cloudstory
@@ -121,7 +121,7 @@ services:
     security_opt: [no-new-privileges:true]
 
   foundation-test-db:
-    image: postgres:17.7
+    image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
     profiles: [foundation-tests]
     environment:
       POSTGRES_USER: cloudstory_owner
