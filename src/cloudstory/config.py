@@ -16,6 +16,10 @@ class Settings:
     reference_path: str = '/app/references/may-character-sheet.png'
     local_no_auth: bool = False
     openrouter_key_fingerprint: str = ''
+    daily_enabled: bool = False
+    daily_day_stop_usd: str = '0.50'
+    daily_month_stop_usd: str = '0.50'
+    daily_min_free_bytes: int = 1073741824
 
     @classmethod
     def load(cls):
@@ -32,4 +36,8 @@ class Settings:
                    os.environ.get('CLOUDSTORY_FONT_PATH', '/app/fonts/NotoSans.ttf'),
                    os.environ.get('CLOUDSTORY_REFERENCE_PATH', '/app/references/may-character-sheet.png'),
                    no_auth,
-                   os.environ.get('CLOUDSTORY_OPENROUTER_API_KEY_SHA256', '').lower())
+                   os.environ.get('CLOUDSTORY_OPENROUTER_API_KEY_SHA256', '').lower(),
+                   os.environ.get('CLOUDSTORY_ENABLE_DAILY') == 'owner-approved-daily-campaign',
+                   os.environ.get('CLOUDSTORY_DAILY_DAY_STOP_USD', '0.50'),
+                   os.environ.get('CLOUDSTORY_DAILY_MONTH_STOP_USD', '0.50'),
+                   int(os.environ.get('CLOUDSTORY_DAILY_MIN_FREE_BYTES', '1073741824')))

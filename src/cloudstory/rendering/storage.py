@@ -18,7 +18,8 @@ class Storage:
         eid = str(UUID(str(eid)))
         if name not in {'story', 'reference', 'anchor', 'panel_02', 'panel_03', 'panel_04', 'panel_05',
                         'render_01', 'render_02', 'render_03', 'render_04', 'render_05', 'bundle',
-                        'story_qc', 'anchor_qc', 'panel_02_qc', 'panel_03_qc', 'panel_04_qc', 'panel_05_qc', 'final_qc'}:
+                        'story_qc', 'anchor_qc', 'panel_02_qc', 'panel_03_qc', 'panel_04_qc', 'panel_05_qc', 'final_qc',
+                        'ideas', 'embedding', 'idea_qc', 'novelty_qc'}:
             raise ValueError('Invalid artifact name')
         digest = sha256(raw)
         folder = self.root / eid
