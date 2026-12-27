@@ -12,6 +12,18 @@
       <section class="card pad" aria-labelledby="story-heading">
         <p class="eyebrow">01 · Kịch bản</p><h2 id="story-heading">Tạo truyện chữ</h2>
         <form id="story-form" class="stack">
+          <div class="field"><label for="creative-mode">Cách kể · duyệt thủ công</label>
+            <select id="creative-mode">
+              <option value="AUTO">V2 · Để biên kịch chọn mốc tuổi</option>
+              <option value="CHILDHOOD">V2 · Mây 8 tuổi</option>
+              <option value="ADULTHOOD">V2 · Mây 25 tuổi</option>
+              <option value="DUAL_TIMELINE">V2 · Tuổi thơ và trưởng thành</option>
+              <option value="">V1 · Chỉ Mây 8 tuổi</option>
+            </select>
+          </div>
+          <label class="note"><input id="writer-vision" type="checkbox"> V2 thử nghiệm: gửi thêm ảnh Mây khi viết kịch bản Live (có thể tăng phí).</label>
+          <label class="note"><input id="panel-refs" type="checkbox"> V2: gửi thêm tối đa 2 cảnh cùng mốc tuổi đã qua QC khi vẽ cảnh tiếp theo (có thể tăng phí).</label>
+          <p class="subtle">Mock chỉ kiểm tra quy trình bằng dữ liệu mẫu. V2 cần duyệt riêng kịch bản, ảnh tham chiếu, ảnh đầu và bộ cuối. Muốn để biên kịch tự chọn chủ đề, nhập “Tự chọn một chuyện mới”.</p>
           <div class="field"><label for="story-theme">Chủ đề</label><input id="story-theme" maxlength="500" required placeholder="Mây tìm thấy một chiếc ô sau cơn mưa"></div>
           <div class="field"><label for="story-mode">Chế độ</label><select id="story-mode"><option value="mock">Mock · không gọi AI</option><option value="live">Live · gọi AI, có thể phát sinh phí</option></select></div>
           <label class="note"><input id="story-live-confirm" type="checkbox"> Tôi xác nhận gọi provider thật nếu chọn Live.</label>
@@ -103,6 +115,15 @@
     }
   }
 
+  const creative = document.querySelector('#creative-mode');
+  const vision = document.querySelector('#writer-vision');
+  const panelRefs = document.querySelector('#panel-refs');
+  creative.addEventListener('change', () => {
+    vision.disabled = !creative.value;
+    if (vision.disabled) vision.checked = false;
+    panelRefs.disabled = !creative.value;
+    if (panelRefs.disabled) panelRefs.checked = false;
+  });
   document.querySelector('#story-form').addEventListener('submit', event => {
     event.preventDefault();
     const mode = document.querySelector('#story-mode').value;
@@ -111,7 +132,8 @@
       return;
     }
     send(event.currentTarget, document.querySelector('#story-result'), '/api/v1/stories/generate', 'POST', {
-      theme: document.querySelector('#story-theme').value, mode
+      theme: document.querySelector('#story-theme').value, mode,
+      ...(creative.value ? {creative_mode:creative.value, writer_vision:vision.checked, panel_references:panelRefs.checked} : {})
     }, storyKey.value);
   });
 

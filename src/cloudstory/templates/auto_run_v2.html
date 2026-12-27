@@ -1,0 +1,505 @@
+{% extends 'episodes.html' %}
+{% block title %}{{ 'Tạo tập V2.2' if not episode else 'Bản đọc · Auto Run V2' }} · Mây Studio{% endblock %}
+{% block main %}
+<script>
+  const readerSheet=new CSSStyleSheet();
+  readerSheet.replaceSync(`
+  .v2 {--muted:#56675b;max-width:1080px;margin:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:20px;overflow-wrap:anywhere}
+  .v2 .settings {display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:16px}
+  .v2 label {font-size:14px;line-height:1.55}
+  .v2 input[type=checkbox] {width:18px;height:18px;min-height:0;vertical-align:middle;accent-color:var(--green)}
+  .v2 textarea {width:100%;border:1px solid var(--line);padding:14px;border-radius:12px;font:inherit;color:inherit;resize:vertical}
+  .v2 textarea:focus-visible{outline:3px solid #bd8339;outline-offset:3px}
+  .v2 .reader{display:grid;gap:18px;width:100%;max-width:660px;margin:auto;scroll-margin-top:24px}.v2 .reader img{display:block;width:100%;height:auto;border-radius:14px}
+  .v2 .reader figcaption{font-size:15px;padding:10px 4px 18px}.v2 #approve{scroll-margin-top:28px}
+  .v2 .frames a[download],.v2 .history a{text-decoration:underline;text-underline-offset:3px}
+  .v2 .history a{display:inline-block;margin:6px 20px 6px 0}
+  .v2 summary{min-height:40px;cursor:pointer;font-weight:650}
+  .v2 #create{gap:18px}.v2 #create p{margin:0}.v2 .note{font-size:14px}
+  .v2 .settings select{min-width:0}.v2 #legacy .settings{margin-bottom:18px}
+  .v2 progress {width:100%;height:12px;accent-color:var(--green)}
+  .v2 .frames {display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px}
+  .v2 .frames img,.v2 .blank {width:100%;aspect-ratio:2/3;border-radius:12px;background:#eee9db;display:grid;place-items:center}
+  .v2 figure {margin:0}.v2 figcaption{font-size:13px;padding:8px 0}.v2 article{border-top:1px solid var(--line);padding-top:16px}
+  .v2 button:disabled {opacity:.55;cursor:wait}.v2 [hidden]{display:none}
+  .v2 .compare-copy{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px}
+  .v2 .compare-copy>div{border:1px solid var(--line);border-radius:12px;padding:16px;overflow-wrap:anywhere}
+  .v2 .compare-copy p{white-space:pre-line;line-height:1.6}
+  .v2 #approve-anchor:disabled{cursor:not-allowed}
+  @media(max-width:500px){.v2 .actions .btn{width:100%}.v2 .frames{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}}
+  `);
+  document.adoptedStyleSheets=[...document.adoptedStyleSheets,readerSheet];
+</script>
+<div class="v2">
+  {% set directed = not episode or policy.pipeline == '2.2' %}
+  <header><p class="eyebrow">Mây Studio · {{ 'V2.2' if directed else 'Auto Run V2' }}</p>
+  {% if not episode %}
+    <h1>Từ ba ý tưởng đến năm khung tranh</h1>
+    <p class="lede">Bạn có thể để trống chủ đề. Chỉ xuất ZIP khi bạn duyệt, không đăng TikTok.</p>
+  </header>
+  <form id="create" class="card pad stack" autocomplete="off">
+    <div><label for="theme">Mây muốn gì hôm nay?</label>
+    <textarea id="theme" rows="3" maxlength="500" placeholder="Để trống cho biên kịch tự chọn, hoặc nhập chủ đề…"></textarea></div>
+    <div class="settings">
+      <div><label for="timeline">Cách kể</label><select id="timeline">
+        <option value="AUTO">Biên kịch tự chọn</option><option value="CHILDHOOD">Mây 8 tuổi</option>
+        <option value="ADULTHOOD">Mây 25 tuổi</option><option value="DUAL_TIMELINE">Hai mốc tuổi</option>
+      </select></div>
+      <div><label for="version">Phiên bản</label><select id="version">
+        <option value="2.2">V2.2 · Năm khung tranh</option>
+        <option value="2.1">V2.1 · Tùy chọn cũ</option>
+      </select></div>
+      <div><label for="mode">Chế độ chạy</label><select id="mode">
+        <option value="mock">Mock · miễn phí</option>
+        <option value="live" {% if not live_enabled %}disabled{% endif %}>Live · tạo ảnh thật{% if not live_enabled %} (đang tắt){% endif %}</option>
+      </select></div>
+    </div>
+    <div id="profile" class="note">
+      <div id="sample">
+        <strong>Mock · 0 USD</strong>
+        <p>Chạy thử tập “Ca sáng của mặt trời” với năm ảnh riêng và PDF. Chủ đề được lưu, không thay đổi cốt truyện mẫu. Tranh và kết quả kiểm tra đều là mô phỏng, không gửi dữ liệu tới AI.</p>
+      </div>
+      <div id="live-profile" hidden>
+        <strong>Live V2.2 · 5 tranh và bản đọc PDF</strong>
+        {% if activity and (activity.running or activity.reviewing) %}
+        <p id="live-activity" role="status">Đang sản xuất: {{ activity.running }} · Chờ duyệt: {{ activity.reviewing }} · <a href="/review">Xem danh sách tập →</a></p>
+        {% endif %}
+        <p>GPT-6.1 Terra viết và đạo diễn, GPT Image 2 minh họa, Gemini 2.5 Flash Lite kiểm tra chất lượng qua OpenRouter.</p>
+        <p>Biên kịch xem ảnh chuẩn của Mây. Tối đa 17 lượt AI trong 1 giờ. Hệ thống dừng để bạn duyệt trước khi xuất ZIP.</p>
+      </div>
+      <p>Tối đa một lần sửa kịch bản và một lần vẽ lại ảnh cho cả tập. Mỗi cảnh dùng mẫu gốc và tối đa ba ảnh đã kiểm tra.</p>
+    </div>
+    <div id="legacy" hidden>
+    <div class="settings">
+      <div><label for="budget">Ngưỡng dừng mỗi tập (USD)</label><input type="number" id="budget" min="0.01" max="0.50" step="0.01" value="0.50" required></div>
+    </div>
+    <div><label><input type="checkbox" id="vision"> Cho biên kịch xem ảnh mẫu của Mây</label>
+    <label><input type="checkbox" id="refs"> Dùng thêm tối đa hai ảnh cùng mốc tuổi đã đạt QC để vẽ cảnh sau</label></div>
+    <label><input type="checkbox" id="repair"> Cho phép sửa hoặc viết lại một lần nếu kịch bản chưa đạt, rồi chấm lại. Live có thể tính phí thêm hai lượt trong cùng ngưỡng dừng.</label>
+    <p class="note" id="mock">Mock chỉ kiểm tra quy trình. Ảnh mẫu là khung trống, không phát sinh phí.</p>
+    </div>
+    <div class="note note-alert" id="consent" hidden>
+      <p id="limits"></p>
+      <label><input type="checkbox" id="paid"> Tôi đồng ý gọi AI có phí cho cả tập, bao gồm các bước kiểm tra.</label>
+      <label><input type="checkbox" id="data"> Tôi đồng ý gửi nội dung và hình tham chiếu đã chọn cho nhà cung cấp.</label>
+      <label><input type="checkbox" id="overrun"> Tôi hiểu hệ thống chỉ dừng giữa các lượt gọi. Lượt cuối có thể vượt ngưỡng.</label>
+    </div>
+    <button class="btn btn-primary" id="start" type="submit">Tạo tập mẫu cho Mây</button>
+  </form>
+  {% else %}
+    {% set eid = episode.id|string %}
+    {% set story = artifacts.get('story', artifacts.get('story_draft', {})).get('content') %}
+    {% set selection = artifacts.get('story_lineage', artifacts.get('draft_lineage', {})).get('content', {}).get('selection') %}
+    {% set final = artifacts.get('final') %}
+    <h1>{{ story.title if story else episode.theme }}</h1>
+    <p class="subtle">{{ 'Live' if episode.provider == 'live' else 'Mock · tranh và kết quả kiểm tra mô phỏng' if directed else 'Mock · ảnh trống minh họa quy trình' }} · {{ {'AUTO':'Tự chọn','CHILDHOOD':'Mây 8 tuổi','ADULTHOOD':'Mây 25 tuổi','DUAL_TIMELINE':'Hai mốc tuổi'}.get(policy.creative_mode, policy.creative_mode) }} · Bản {{ episode.revision }}</p>
+  </header>
+  <section class="card pad stack">
+    {% set stage_names = {'QUEUED':'Đang xếp hàng','GRANTED':'Sẵn sàng viết','GENERATE:story':'Đang chọn ý tưởng và viết kịch bản',
+       'STORY_QC':'Kiểm tra kịch bản và góc máy','STORY_REVISION':'Đang sửa kịch bản','STORY_REVISION_QC':'Kiểm tra kịch bản đã sửa',
+       'APPROVE:story':'Khóa kịch bản và kế hoạch hình','APPROVE:reference':'Xác nhận mẫu Mây','APPROVE:anchor':'Khóa cảnh đầu',
+       'ANCHOR':'Đang vẽ cảnh 1','ANCHOR_QC':'Đang kiểm tra cảnh 1','IMAGE_REVISION':'Đang vẽ lại một cảnh','IMAGE_REVISION_QC':'Kiểm tra ảnh vẽ lại',
+       'RENDER':'Chuẩn bị năm trang','FINAL_QC':'Đọc lại toàn tập','BUNDLE':'Đang xuất ZIP','COMPLETE':'Đã xuất ZIP',
+       'UNKNOWN':'Chưa xác định kết quả, đã dừng','BLOCKED_COST':'Đã dừng theo ngân sách','BLOCKED_CONFIG':'Cần kiểm tra cấu hình',
+       'BLOCKED_CONTENT':'Nội dung chưa đạt','CANCELLED':'Đã hủy'} %}
+    <div class="section-head"><strong role="status">{% if episode.status == 'AWAITING_FINAL_APPROVAL' and not approved %}{{ 'Bản đọc đã sẵn sàng' if directed else 'Chờ bạn duyệt' }}{% elif directed and episode.current_stage.startswith('PANEL_') %}{{ 'Kiểm tra' if episode.current_stage.endswith('_QC') else 'Đang vẽ' }} cảnh {{ episode.current_stage[6:8]|int }}{% else %}{{ stage_names.get(episode.current_stage, episode.current_stage) }}{% endif %}</strong>
+      <span>{{ episode.panels_qc_complete }} / 5 ảnh đạt QC{% if manual_panels %} · {{ manual_panels|length }} ảnh duyệt thủ công{% endif %}</span></div>
+    <progress aria-label="Số cảnh đã kiểm tra" max="5" value="{{ episode.panels_qc_complete + manual_panels|length }}"></progress>
+    <p>Đã ghi nhận {{ episode.known_cost_usd }} / {{ policy.stop_usd }} USD{% if episode.cost_unknown %} · còn phí chưa xác định{% endif %}</p>
+    {% if episode.provider == 'live' %}
+      <p class="subtle">Ngưỡng tháng theo quyền gốc: {{ policy.account_month_stop_usd }} USD.</p>
+      {% if episode.accepted_anchor_hold %}
+        <p class="note">Đã xác nhận kiểm tra độc lập qua Azure. Vẫn giữ {{ episode.accepted_anchor_hold.reserved_usd }} USD
+          cho lượt 404 trong cả ngân sách tập và tháng ({{ episode.recovery_budget_proposal.month_cap }} USD).</p>
+      {% elif episode.recovery_budget_proposal and episode.status == 'UNKNOWN' %}
+        <p class="note">Ngưỡng tháng dự kiến khi khôi phục: {{ episode.recovery_budget_proposal.month_cap }} USD.
+          Chưa áp dụng. Ngưỡng mỗi tập không đổi.</p>
+      {% endif %}
+    {% endif %}
+    {% if directed and episode.reader_ready %}
+      <p class="note">{% if approved %}Bạn đã duyệt bản này. {% else %}Bản đọc đã hoàn tất. Bạn có thể quay lại duyệt sau. {% endif %}Xuất ZIP không gọi thêm AI hay gia hạn quyền chạy.</p>
+    {% elif not terminal %}<p class="subtle">{{ 'Hạn quyền chạy' if directed else 'Hạn quyền chạy và duyệt' }}: <time datetime="{{ expires_at.isoformat() }}">{{ expires_at }}</time></p>{% endif %}
+    {% if directed %}
+      {% set attempts = episode.operations|map(attribute='name')|list %}
+      <p class="subtle">Sửa kịch bản: {{ 1 if 'story_revision' in attempts else 0 }}/1 · Vẽ lại ảnh: {{ 1 if 'image_revision' in attempts else 0 }}/1{% if artifacts.image_repair_plan %} · Cảnh {{ artifacts.image_repair_plan.content.sequence }}{% endif %}</p>
+    {% endif %}
+    {% if policy.pipeline == '2.1' %}<p>V2.1 · Tự sửa: {{ 'tối đa một lần' if policy.auto_repair else 'tắt' }}</p>{% endif %}
+    {% if silent %}
+    <form id="silent-review" class="note">
+      <strong>Cảnh {{ silent.sequence }} không có lời. QC lại đọc được: “{{ silent.observed }}”</strong>
+      <p>Kiểm tra ảnh gốc. Nếu có chữ hoặc không chắc chắn, đừng xác nhận.</p>
+      <a href="/episodes/{{ episode.id }}/artifacts/{{ silent.target }}_draft" target="_blank" rel="noopener">
+        <img id="silent-image" style="max-width:100%;width:340px" alt="Mở ảnh gốc cảnh {{ silent.sequence }}"
+             src="/episodes/{{ episode.id }}/artifacts/{{ silent.target }}_draft">
+      </a>
+      <p><label><input required type="checkbox"> Tôi đã xem ảnh và xác nhận không có chữ.</label></p>
+      <p><label><input required type="checkbox"> Tôi đồng ý gửi dữ liệu cho AI để tiếp tục tập này.</label></p>
+      <p><label><input required type="checkbox"> Tôi đồng ý trả phí các lượt tiếp theo.</label></p>
+      <p><label><input required type="checkbox"> Tôi chấp nhận lượt cuối có thể vượt ngưỡng mềm 0,50 USD/tập và 2 USD/tháng.</label></p>
+      <button class="btn" type="submit">Giữ ảnh và tiếp tục · có phí</button>
+      <p id="silent-result" role="status"></p>
+    </form>
+    {% endif %}
+    {% if retirement %}
+      <div class="note note-alert">
+        <strong>Không tiếp tục tập này?</strong>
+        <p>Hủy sẽ kết thúc riêng tập này và lưu lịch sử. Bạn không thể tiếp tục tập đã hủy.
+          Phí cũ và các khoản tạm giữ vẫn tính vào ngân sách. Không tự tạo truyện hoặc gọi AI.</p>
+        {% for step, amount in retirement.amounts.items() %}<p>{{ step }} · Tạm giữ {{ amount }} USD</p>{% endfor %}
+        <button type="button" class="btn" id="retire-run" data-offer="{{ retirement.sha256 }}">Hủy tập và tạo truyện mới</button>
+        <p id="retire-result" role="alert"></p>
+      </div>
+    {% elif episode.auto_run.stopped_reason == 'OWNER_RETIRED' %}
+      <p class="note">Đã hủy tập. Chi phí và khoản tạm giữ được giữ nguyên.</p>
+    {% endif %}
+    {% if directed and episode.provider != 'live' and episode.status == 'UNKNOWN' %}
+      <p class="note note-alert">Chưa xác định được kết quả một bước mô phỏng. Xưởng đã dừng và sẽ không tự chạy lại.</p>
+    {% elif episode.unresolved_qc %}
+      {% set pending = episode.unresolved_qc %}
+      <div class="note note-alert" role="status">
+        <strong>{{ 'Kiểm tra lại cảnh 1' if pending.step == 'anchor_recovery_qc' else pending.step }}
+          {% if pending.http_status %} · HTTP {{ pending.http_status }}{% endif %}</strong>
+        {% if pending.http_status == '404' %}<p>OpenRouter trả về 404. Có thể không có endpoint phù hợp.</p>{% endif %}
+        <p>Tạm giữ {{ pending.reserved_usd }} USD trong ngân sách nội bộ. Đây không phải phí đã xác nhận.</p>
+        <p>Đối chiếu <a href="https://openrouter.ai/activity" target="_blank" rel="noopener noreferrer">OpenRouter Activity</a>
+          lúc <time datetime="{{ pending.created_at.isoformat() }}">{{ pending.created_at }}</time>.
+          Kiểm tra model, mã giao dịch và chi phí.</p>
+        {% if episode.azure_source_sha %}
+          <p>Giữ nguyên khoản tạm giữ trên và dùng ảnh cũ cho một lượt QC độc lập có phí.
+            Nếu đạt, tiếp tục cảnh 2–5 rồi chờ bạn duyệt cuối. Không viết hoặc vẽ lại cảnh 1.</p>
+          <button type="button" class="btn btn-primary" id="azure-anchor-review"
+                  data-source="{{ episode.azure_source_sha }}" data-hash="{{ artifacts.anchor.sha256 }}"
+                  data-qc="{{ artifacts.anchor_qc.sha256 }}" data-revision="{{ episode.revision }}"
+                  data-held="{{ pending.reserved_usd }}">Kiểm tra lại cảnh 1 qua Azure</button>
+        {% else %}<p>Không gửi lại khi chưa xác định kết quả.</p>{% endif %}
+      </div>
+    {% elif episode.auto_run.stopped_reason == 'QC_ENDPOINT_UNAVAILABLE' %}
+      <p class="note note-alert">Không xác minh được endpoint QC phù hợp. Chưa gửi yêu cầu trả phí cho bước này.</p>
+    {% elif episode.auto_run.stopped_reason == 'QC_ROUTE_MISMATCH' %}
+      <p class="note note-alert">Nhà cung cấp hoặc model QC khác với quyền đã cấp. Đã dừng trước khi gửi.</p>
+    {% elif anchor_review %}
+      <a href="#manual-anchor">Đối chiếu và duyệt thủ công {{ anchor_review.label }} · Không gọi lại QC ảnh</a>
+    {% elif directed and episode.status == 'BLOCKED_CONTENT' %}
+      <p class="note note-alert">Đã dừng để giữ nguyên bản hiện tại. Xem kết quả kiểm tra bên dưới. Xưởng không tự viết hay vẽ lại lần nữa.</p>
+    {% elif episode.auto_run.stopped_reason %}<p class="note note-alert">{{ episode.auto_run.stopped_reason }}</p>{% endif %}
+    {% if episode.target_source_sha and artifacts.anchor_azure_qc_invalid and not artifacts.anchor_recovery_qc %}
+      <div class="note note-alert">
+        <p>QC đã nhầm ảnh tham chiếu với một cảnh truyện. Lượt mới chỉ chấm tranh cảnh 1,
+          không viết lại kịch bản hay vẽ lại ảnh. Nếu đạt, hệ thống tiếp tục cảnh 2–5 và chờ bạn duyệt cuối.</p>
+        <button type="button" class="btn btn-primary" id="target-anchor-review"
+                data-source="{{ episode.target_source_sha }}" data-hash="{{ artifacts.anchor.sha256 }}"
+                data-qc="{{ artifacts.anchor_qc.sha256 }}" data-revision="{{ episode.revision }}"
+                data-invalid="{{ artifacts.anchor_azure_qc_invalid.sha256 }}"
+                data-held="{{ episode.accepted_anchor_hold.reserved_usd }}">Kiểm tra lại riêng cảnh 1 · Có phí</button>
+      </div>
+    {% endif %}
+    {% for key in artifacts if key.endswith('_invalid') and key != 'anchor_azure_qc_invalid' %}
+      <p class="note note-alert">{{ key }} · Phản hồi không hợp lệ. Đã dừng, không tự gọi lại.</p>
+    {% endfor %}
+    {% if artifacts.anchor_azure_qc_invalid and not episode.target_source_sha %}
+      <details><summary>Lịch sử QC cảnh 1</summary>Phản hồi Azure trước đó sai phạm vi. Chi phí đã được ghi nhận.</details>
+    {% endif %}
+    <div class="actions">
+      {% if directed and episode.reader_ready and episode.reader_url %}
+        <a class="btn" href="#reader">Đọc 5 cảnh</a>
+        <a class="btn" id="reader-pdf" href="{{ episode.reader_url }}">Tải PDF · 5 trang</a>
+      {% endif %}
+      {% if episode.status == 'BLOCKED_CONTENT' and episode.provider == 'live' and policy.pipeline == '2.1'
+            and not manual_panels and not artifacts.panel_02
+            and artifacts.anchor and artifacts.anchor_qc and not artifacts.anchor_qc.content.passed
+            and not artifacts.anchor_qc.content.report.hard_fail and not episode.cost_unknown
+            and not artifacts.anchor_recovery_qc and not artifacts.anchor_recovery_qc_invalid
+            and not episode.workflow_id.startswith('auto-anchor-recovery-') %}
+        <button type="button" class="btn btn-primary" id="recover-anchor"
+                data-revision="{{ episode.revision }}" data-hash="{{ artifacts.anchor.sha256 }}"
+                data-qc="{{ artifacts.anchor_qc.sha256 }}">Kiểm tra lại cảnh 1 · Có phí</button>
+      {% endif %}
+      {% if episode.status == 'AWAITING_FINAL_APPROVAL' and final and not approved and (not directed or episode.reader_ready) %}
+        <button class="btn btn-primary" id="approve" data-hash="{{ final.sha256 }}" data-revision="{{ episode.revision }}">Duyệt bộ ảnh và xuất ZIP</button>
+      {% elif episode.download_url %}<a class="btn btn-primary" href="{{ episode.download_url }}">Tải bộ ZIP</a>{% endif %}
+      {% if not terminal and not approved %}<button class="btn" id="cancel">{{ 'Hủy bản đọc' if directed and episode.reader_ready else 'Dừng lượt chạy' }}</button>{% endif %}
+      <a href="/auto-run-v2" class="btn">Tập mới</a>
+    </div>
+  </section>
+  <section class="frames">
+    {% for n in range(1,6) %}
+      {% set raw = 'anchor' if n == 1 else 'panel_%02d'|format(n) %}
+      {% set rendered = 'render_%02d'|format(n) %}
+      {% set repaired = directed and artifacts.image_revision and artifacts.image_revision.content.panel == n %}
+      {% set kind = rendered if rendered in artifacts else raw if raw in artifacts else 'image_revision' if repaired else raw ~ '_draft' %}
+      {% set url = '/episodes/' ~ eid ~ '/artifacts/' ~ kind %}
+      <figure>{% if kind in artifacts %}<a href="{{ url }}" target="_blank" rel="noopener"><img src="{{ url }}" alt="Tranh cảnh {{ n }}"></a>
+      {% else %}<div class="blank">Chờ cảnh {{ n }}</div>{% endif %}
+      {% set check = artifacts.get('image_revision_qc') if repaired else artifacts.get('anchor_recovery_qc') if n == 1 and 'anchor_recovery_qc' in artifacts else artifacts.get(raw ~ '_qc',artifacts.get(raw ~ '_draft_qc')) %}
+      <figcaption>Cảnh {{ n }}{% if repaired %} · Bản vẽ lại{% endif %}{% if raw in manual_panels %} · Đã duyệt thủ công{% elif anchor_review and anchor_review.kind == raw %} · Chờ đối chiếu{% elif check %} · {{ 'Đạt' if check.content.passed else 'Lỗi QC' }}{% elif kind in artifacts %} · Chưa kiểm tra{% endif %}
+      {% if check and check.content.report.scores %} · {{ total_score(check.content.report) }}/100{% endif %}
+      {% if kind in artifacts %} · <a download="may-{{ n }}.png" href="{{ url }}">Tải ảnh</a>{% endif %}</figcaption></figure>
+    {% endfor %}
+  </section>
+  {% if directed and artifacts.image_repair_plan %}
+    {% set repair = artifacts.image_repair_plan.content %}
+    <details class="card pad history">
+      <summary>Lịch sử ảnh cảnh {{ repair.sequence }} · {{ 'Đã vẽ lại' if artifacts.image_revision else 'Chưa có bản sửa hợp lệ' if terminal else 'Đã yêu cầu sửa' }}</summary>
+      <a href="/episodes/{{ eid }}/artifacts/{{ repair.kind }}_draft" target="_blank" rel="noopener">Ảnh gốc chưa đạt</a>
+      {% if artifacts.image_revision %}<a href="/episodes/{{ eid }}/artifacts/image_revision" target="_blank" rel="noopener">Bản vẽ lại</a>{% endif %}
+      {% for condition in repair.conditions %}<p>{{ condition }}</p>{% endfor %}
+    </details>
+  {% endif %}
+  {% if directed and episode.reader_ready %}
+  <section id="reader" class="reader" aria-label="Bản đọc năm cảnh">
+    <h2>Đọc liền mạch</h2>
+    {% for p in story.panels %}
+      <figure><img loading="lazy" width="1024" height="1536" src="/episodes/{{ eid }}/artifacts/render_{{ '%02d'|format(p.sequence) }}" alt="Cảnh {{ p.sequence }}. {{ p.action }}">
+        <figcaption>Cảnh {{ p.sequence }} / 5{% if p.narration %} · {{ p.narration }}{% endif %}
+          {% for line in p.dialogue %}<br>{{ {'MAY':'Mây','MOTHER':'Mẹ','FATHER':'Ba'}[line.speaker] }}: {{ line.text }}{% endfor %}
+          {% if p.in_scene_text %}<br>{{ p.in_scene_text }}{% endif %}</figcaption></figure>
+    {% endfor %}
+    <a href="#approve" class="btn" {% if approved %}hidden{% endif %}>Quay lại phần duyệt xuất ZIP</a>
+  </section>
+  {% endif %}
+  {% if anchor_review %}
+    <section id="manual-anchor" class="card pad stack" aria-labelledby="manual-anchor-title">
+      <h2 id="manual-anchor-title">Duyệt thủ công {{ anchor_review.label }}</h2>
+      <p>Chỉ duyệt nếu ảnh đúng nhân vật, chữ, người nói và thứ tự thoại. Nếu ảnh sai, không xác nhận.</p>
+      {% set is_final = anchor_review.kind == 'final' %}
+      {% for line in anchor_review.lines %}
+      <a href="/episodes/{{ eid }}/artifacts/{{ 'render_%02d'|format(line.n) if is_final else anchor_review.kind }}" target="_blank" rel="noopener">Mở ảnh cảnh {{ line.n }} để kiểm tra</a>
+      <div class="compare-copy">
+        <div><strong>Kịch bản đã duyệt</strong><p>{{ line.expected or 'Kịch bản không có lời thoại hoặc chữ' }}</p>
+          {% for speech in line.dialogue %}<small>{{ {'MAY':'Mây','MOTHER':'Mẹ','FATHER':'Ba'}.get(speech.speaker, speech.speaker) }}: {{ speech.text }}</small><br>{% endfor %}
+        </div>
+        <div><strong>Chữ AI đọc được</strong><p>{{ line.observed or 'Không đọc được chữ' }}</p>
+          {% if line.suspect %}<small>Chữ này cũng xuất hiện ở cảnh khác. Hãy kiểm tra xem AI có đọc nhầm không.</small>{% endif %}</div>
+      </div>
+      {% endfor %}
+      <p>Giữ nguyên điểm QC. Duyệt không mất phí, không vẽ hay chấm lại ảnh đã duyệt.
+        {% if is_final %}Xác nhận sẽ xuất ZIP, không đăng bài và không gọi AI.
+        {% else %}{% if anchor_review.lines[0].n < 5 %}Tiếp tục từ cảnh {{ anchor_review.lines[0].n + 1 }}. {% endif %}
+        Tạo ảnh còn lại và QC bằng Gemini 2.5 Flash Lite có phí. Bạn vẫn duyệt cuối trước khi xuất ZIP.{% endif %}</p>
+      <label><input type="checkbox" id="checked-anchor"> Tôi đã xem ảnh gốc và xác nhận hình ảnh, chữ và lời thoại đều đúng.</label>
+      <button type="button" class="btn btn-primary" id="approve-anchor" disabled
+              data-revision="{{ episode.revision }}" data-hash="{{ anchor_review.artifact_sha256 }}"
+              data-qc="{{ anchor_review.qc_sha256 }}" data-workflow="{{ episode.workflow_id }}">Duyệt thủ công {{ anchor_review.label }} và {{ 'xuất ZIP' if is_final else 'tiếp tục' }}</button>
+      <div id="anchor-result" role="alert"></div>
+    </section>
+  {% elif manual_panels %}
+    <p class="note">Các ảnh đã duyệt thủ công vẫn giữ nguyên báo cáo QC gốc bên dưới.</p>
+  {% endif %}
+  {% if story %}
+    <section class="card pad stack">
+      <h2>Kịch bản{% if 'story_qc' in artifacts %} · {{ total_score(artifacts.story_qc.content.report) }}/100{% endif %}</h2>
+      {% if selection %}
+      <details><summary>Ba ý tưởng · chọn hướng {{ selection.chosen }}</summary>
+        {% for idea in selection.ideas %}
+        <article><strong>{{ loop.index }}. {{ idea.wish }}</strong> · {{ idea.relationship }}
+          <p>{{ idea.conflict }} → {{ idea.turn }} → {{ idea.payoff }}</p></article>
+        {% endfor %}
+      </details>
+      {% endif %}
+      <p>{{ story.summary }}</p>
+      {% for p in story.panels %}
+        <article><h3>{{ p.sequence }} · Mây {{ p.age }} tuổi · {{ p.location }}</h3>
+        <p>{{ p.action }}</p>{% if p.narration %}<em>{{ p.narration }}</em>{% endif %}
+        {% for line in p.dialogue %}<p class="dialogue">{{ {'MAY':'Mây','MOTHER':'Mẹ','FATHER':'Ba'}[line.speaker] }}: {{ line.text }}</p>{% endfor %}
+        {% if p.in_scene_text %}<p>Chữ trong tranh: {{ p.in_scene_text }}</p>{% endif %}
+        {% if directed and (artifacts.direction or artifacts.draft_direction) %}
+          {% set frame = (artifacts.direction or artifacts.draft_direction).content.scenes[p.sequence-1] %}
+          <details><summary>Góc máy và ảnh tham chiếu</summary><p>{{ frame.shot }} · {{ frame.light }}</p>
+            {% for ref in frame.references %}<p>{{ ref.id }}: {{ ref.use }} · Không lấy: {{ ref.exclude }}</p>{% endfor %}
+            {% for prop in frame.props %}<p>{{ prop.id }} × {{ prop.quantity }} · {{ prop.state }} · {{ prop.holder }}</p>{% endfor %}
+          </details>
+        {% endif %}</article>
+      {% endfor %}
+    </section>
+  {% endif %}
+  {% for key,a in artifacts.items() if key.endswith('_qc') and key != 'story_revision_qc' and not (key == 'image_revision_qc' and a.content.passed) %}
+    {% set r = a.content.report %}
+    {% set archived = key == 'anchor_qc' and 'anchor_recovery_qc' in artifacts %}
+    {% set superseded = directed and ((key == 'story_draft_qc' and artifacts.story_revision) or
+        (key.endswith('_draft_qc') and r.stage == 'panel' and artifacts.image_revision and artifacts.image_revision.content.panel == r.sequence)) %}
+    {% set revised_panel = directed and r.stage == 'panel' and artifacts.image_revision and artifacts.image_revision.content.panel == r.sequence %}
+    {% set report_name = ('Kịch bản · Bản sửa' if artifacts.story_revision else 'Kịch bản') if key == 'story_qc' else 'Đọc lại toàn tập' if key == 'final_qc' else
+                         'Kịch bản · Bản đầu' if key == 'story_draft_qc' else
+                         'Cảnh ' ~ r.sequence ~ (' · Bản đầu' if key.endswith('_draft_qc') else ' · Bản vẽ lại' if revised_panel else '') %}
+    <details class="card pad" {% if not a.content.passed and not archived and not superseded %}open{% endif %}>
+      <summary>{{ report_name if directed else 'Cảnh 1 · Lần đầu' if archived else 'Cảnh 1 · Kiểm tra lại' if key == 'anchor_recovery_qc' else 'Bản đầu' if key == 'story_draft_qc' else key }} · {{ total_score(r) }}/100 ·
+        {{ 'Đạt' if a.content.passed else 'Đã có bản sửa' if superseded else 'Không đạt · đã dừng' if directed and terminal else {'HOLD':'Dừng để kiểm tra', 'RETHINK':'Cần viết lại', 'REVISE':'Cần chỉnh sửa'}.get(decision(r), 'Không đạt') }}
+      </summary>
+      <p>Ngưỡng đạt: 85/100. Không chấp nhận lỗi bắt buộc sửa, vi phạm hoặc kết quả chưa chắc chắn.</p>
+      {% if r.hard_fail or r.uncertain %}<p>{{ 'Vi phạm bắt buộc dừng' if r.hard_fail else 'Chưa đủ căn cứ để duyệt' }}</p>{% endif %}
+      {% for defect in r.defects %}<p>{{ defect }}</p>{% endfor %}
+      {% for item in r.observations %}<p><strong>{{ item.id }} · {{ {'PASS':'Đạt','FAIL':'Chưa đạt','UNCERTAIN':'Chưa rõ'}[item.result] }}</strong> — {{ item.evidence }}</p>{% endfor %}
+      {% for issue in a.content.dialogue_issues %}<p class="note note-alert">Cảnh {{ issue.sequence }}:
+        {{ 'Sai thứ tự lời thoại' if issue.code == 'DIALOGUE_ORDER_MISMATCH' else 'Chữ trong ảnh không khớp kịch bản' }}</p>{% endfor %}
+      {% for axis,weight in rubric(r.stage).items() %}
+        <p><strong>{{ axis }} · {{ r.scores[axis] }}/{{ 10 if r.reasons else weight }}</strong>
+        {% if r.reasons %} ({{ weight }}%) — {{ r.reasons[axis] }}{% endif %}</p>
+      {% endfor %}
+      {% for t in r.targets %}<p><strong>Cảnh {{ t.sequence }}:</strong> {{ t.problem }} → {{ t.suggestion }}</p>{% endfor %}
+      {% for note in r.evidence %}<p>Cảnh {{ note.sequence }}: {{ note.note }}</p>{% endfor %}
+    </details>
+  {% endfor %}
+  {% endif %}
+  <p id="result" role="status" aria-live="polite"></p>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const el=id=>document.getElementById(id);
+async function post(url,body,key) {
+  const headers={'Content-Type':'application/json'};
+  if(key) headers['Idempotency-Key']=key;
+  const r=await fetch(url,{method:'POST',headers,body:JSON.stringify(body),credentials:'same-origin'});
+  const data=await r.json();
+  if(!r.ok) {
+    const error=new Error(typeof data.detail==='string'?data.detail:`Yêu cầu bị từ chối (${r.status}).`);
+    error.rejected=r.status>=400 && r.status<500;
+    throw error;
+  }
+  return data;
+}
+{% if not episode %}
+function sync(){
+  const directed=el('version').value==='2.2';
+  el('profile').hidden=!directed; el('legacy').hidden=directed;
+  el('budget').disabled=directed;
+  const live=el('mode').value==='live';
+  el('sample').hidden=live; el('live-profile').hidden=!live;
+  el('mock').hidden=live; el('consent').hidden=!live;
+  el('limits').textContent=directed
+    ?'Ngưỡng dừng: 0,50 USD/tập · 2,00 USD/tháng. Tính cả chi phí trước đó và khoản tạm giữ.'
+    :'Ngưỡng tháng 1,00 USD cho tài khoản, tối đa 0,50 USD mỗi tập. Chi phí các lượt trước vẫn được tính.';
+  for(const id of ['paid','data','overrun']){
+    el(id).required=live;
+    el(id).checked=false;
+  }
+  el('start').textContent=live?`Tạo tập Live V${el('version').value} · có phí`:
+    directed?'Tạo tập mẫu cho Mây':'Chạy thử Mock V2.1';
+}
+el('version').onchange=()=>{el('mode').value='mock';sync();};
+el('mode').onchange=sync;
+el('mode').value='mock';sync();
+startEpisode(el('create'),el('start'),el('result'),()=>{
+  if(el('version').value==='2.2'){
+    const body=directedRequest(el('theme').value,el('timeline').value);
+    if(el('mode').value==='live') Object.assign(body,{mode:'live',live_profile:'owner-v2.2',
+      confirm_paid:el('paid').checked,data_consent:el('data').checked,accept_soft_overrun:el('overrun').checked});
+    return body;
+  }
+  return {theme:el('theme').value.trim(),mode:el('mode').value,approval_mode:'auto_until_final',
+    creative_mode:el('timeline').value,writer_vision:el('vision').checked,panel_references:el('refs').checked,auto_repair:el('repair').checked,
+    stop_usd:el('budget').value,budget_mode:'stop-between-calls',confirm_paid:el('paid').checked,
+    data_consent:el('data').checked,accept_soft_overrun:el('overrun').checked};
+});
+try {
+  const pending=JSON.parse(sessionStorage.getItem('cloudstory.auto.v2.pending'));
+  if(pending?.body?.live_profile==='owner-v2.2'){
+    el('theme').value=pending.body.theme;
+    el('timeline').value=pending.body.creative_mode;
+    el('result').textContent='Lượt Live trước chưa rõ kết quả. Kiểm tra danh sách tập trước khi chọn lại Live và xác nhận để đối soát bằng mã cũ.';
+  }
+} catch {el('start').disabled=true;}
+{% else %}
+const eid={{ episode.id|string|tojson }};
+{% if silent %}
+el('silent-review').onsubmit=async event=>{
+  event.preventDefault();
+  if(!el('silent-image').naturalWidth){el('silent-result').textContent='Chưa tải được ảnh gốc.';return;}
+  for(const b of document.querySelectorAll('.v2 button')) b.disabled=true;
+  try {
+    await post(`/api/v2/episodes/${eid}/confirm-silent-panel`,{
+      revision:{{ episode.revision }},target:{{ silent.target|tojson }},sha256:{{ silent.image_sha256|tojson }},
+      source_workflow:{{ silent.source_workflow|tojson }},qc_sha256:{{ silent.qc_sha256|tojson }},
+      confirm_no_text:true,confirm_paid_resume:true,data_consent:true,accept_soft_overrun:true
+    });
+    location.reload();
+  } catch(err){el('silent-result').textContent=err.rejected?err.message:'Chưa rõ kết quả. Tải lại để kiểm tra, không gửi lại.';}
+};
+{% endif %}
+const clock=document.querySelector('time');
+if(clock) clock.textContent=new Date(clock.dateTime).toLocaleString('vi-VN');
+let timer;
+{% if not terminal and (episode.status != 'AWAITING_FINAL_APPROVAL' or approved) %}
+timer=setTimeout(()=>location.reload(),5000);
+{% endif %}
+async function decide(approve) {
+  clearTimeout(timer);
+  const button=el(approve?'approve':'cancel');
+  const cancellation={{ ('Hủy bản đọc này? Bạn sẽ không thể tải PDF hoặc duyệt xuất ZIP sau khi hủy.' if episode.reader_ready else 'Dừng lượt mô phỏng này?' if directed and episode.provider != 'live' else 'Dừng lượt chạy? Lượt AI đang xử lý có thể vẫn tính phí.')|tojson }};
+  if(!confirm(approve?'Duyệt đúng bản này để xuất ZIP, không đăng bài?':cancellation)){location.reload();return;}
+  for(const b of document.querySelectorAll('.v2 button')) b.disabled=true;
+  try {
+    if(approve) await post(`/api/v2/episodes/${eid}/approve-final`,{revision:Number(button.dataset.revision),sha256:button.dataset.hash});
+    else await post(`/api/v1/episodes/${eid}/run/cancel`,{confirm_cancel:true,reason:'Owner stopped Auto Run V2'});
+    location.reload();
+  } catch(err){el('result').textContent=err.rejected?err.message:'Chưa rõ kết quả. Tải lại trang để kiểm tra.';}
+}
+async function reviewAnchor(event) {
+  const button=event.currentTarget;
+  const invalid=button.dataset.invalid;
+  const scope=invalid?'Chỉ chấm cảnh 1, tách riêng ảnh tham chiếu. Phí của lượt sai phạm vi vẫn được tính. ':'';
+  if(!confirm(`${scope}Đồng ý giữ ${button.dataset.held} USD cho lượt 404 chưa rõ phí và gửi ảnh cùng dữ liệu truyện qua OpenRouter cho GPT-4.1 Nano (Azure) kiểm tra độc lập một lần có phí? Nếu đạt, tự tiếp tục cảnh 2–5 trong 1 giờ, chờ duyệt cuối. Ngưỡng 0,50 USD/tập và 1,00 USD/tháng gồm cả khoản giữ; lượt cuối có thể vượt ngưỡng.`)) return;
+  button.disabled=true;
+  try {
+    await post(`/api/v2/episodes/${eid}/azure-anchor-review`, {
+      revision:Number(button.dataset.revision), sha256:button.dataset.hash, qc_sha256:button.dataset.qc,
+      source_sha256:button.dataset.source, accept_unresolved_reservation:true, confirm_paid_resume_one_hour:true,
+      ...(invalid ? {invalid_report_sha256:invalid, confirm_labeled_review:true} : {}),
+      data_consent:true, accept_soft_overrun:true
+    });
+    location.reload();
+  } catch(err) {
+    el('result').textContent=err.rejected?err.message:'Chưa rõ kết quả. Tải lại để kiểm tra, không gửi lại.';
+  }
+}
+el('azure-anchor-review')?.addEventListener('click', reviewAnchor);
+el('target-anchor-review')?.addEventListener('click', reviewAnchor);
+el('recover-anchor')?.addEventListener('click',async event=>{
+  const button=event.currentTarget;
+  if(!confirm('Cho phép gửi lại dữ liệu và ảnh cảnh 1 qua OpenRouter để Gemini 2.5 Flash Lite kiểm tra một lần có phí? Nếu đạt, tự tiếp tục cảnh 2–5 và dừng chờ bạn duyệt cuối. Quyền chạy mới: 1 giờ. Giữ ngưỡng {{ policy.stop_usd }} USD gồm phí cũ; lượt cuối có thể vượt ngưỡng.')) return;
+  button.disabled=true;
+  try {
+    await post(`/api/v2/episodes/${eid}/recover-anchor`,{revision:Number(button.dataset.revision),
+      sha256:button.dataset.hash,qc_sha256:button.dataset.qc,confirm_paid_resume_one_hour:true,
+      data_consent:true,accept_soft_overrun:true});
+    location.reload();
+  } catch(err){el('result').textContent=err.rejected?err.message:'Chưa rõ kết quả. Tải lại trang để kiểm tra, không gửi lại.';}
+});
+{% if anchor_review %}
+const checkedAnchor=el('checked-anchor'), approveAnchor=el('approve-anchor');
+checkedAnchor.addEventListener('change',()=>{approveAnchor.disabled=!checkedAnchor.checked;});
+approveAnchor.addEventListener('click', async ()=>{
+  if(!checkedAnchor.checked || approveAnchor.disabled) return;
+  const target={{ anchor_review.kind|tojson }}, paid=target!=='final';
+  if(!confirm(paid?'Duyệt {{ anchor_review.label }} và cho phép gửi dữ liệu, ảnh qua OpenRouter trong 1 giờ để tạo các ảnh còn lại và QC bằng Gemini 2.5 Flash Lite, bao gồm bộ ảnh cuối? Ngưỡng {{ policy.stop_usd }} USD/tập và {{ episode.recovery_budget_proposal.month_cap if episode.accepted_anchor_hold else policy.account_month_stop_usd }} USD/tháng gồm phí cũ và khoản tạm giữ. Lượt cuối có thể vượt ngưỡng. Dừng chờ bạn duyệt cuối.':'Đã kiểm tra cả 5 ảnh và đồng ý xuất ZIP dù QC chưa đạt? Không gọi AI, không đăng bài.')) return;
+  for(const b of document.querySelectorAll('.v2 button')) b.disabled=true;
+  checkedAnchor.disabled=true;
+  const data=approveAnchor.dataset;
+  try {
+    await post(`/api/v2/episodes/${eid}/approve-anchor`, {
+      revision:Number(data.revision),sha256:data.hash,qc_sha256:data.qc,source_workflow:data.workflow,
+      target,checked_image_and_dialogue:true,confirm_final_export:!paid,
+      confirm_paid_resume_one_hour:paid,data_consent:paid,accept_soft_overrun:paid
+    });
+    location.reload();
+  } catch(err) {
+    el('anchor-result').textContent=err.rejected?err.message:'Chưa rõ kết quả. Tải lại trang để kiểm tra, không gửi lại.';
+  }
+});
+{% endif %}
+el('retire-run')?.addEventListener('click',async event=>{
+  const button=event.currentTarget;
+  if(!confirm('Hủy vĩnh viễn lượt chạy này và giữ nguyên mọi khoản tạm giữ trong ngân sách? Chỉ mở trang tạo truyện mới, không gọi AI.')) return;
+  for(const b of document.querySelectorAll('.v2 button')) b.disabled=true;
+  try {
+    await post(`/api/v2/episodes/${eid}/retire`,{offer_sha256:button.dataset.offer,confirm_cancel:true,retain_reservations:true});
+    location.assign('/auto-run-v2');
+  } catch(err) {
+    el('retire-result').textContent=err.rejected?err.message:'Chưa rõ kết quả. Tải lại để kiểm tra trước khi thao tác tiếp.';
+  }
+});
+el('approve')?.addEventListener('click',()=>decide(true));
+el('cancel')?.addEventListener('click',()=>decide(false));
+{% endif %}
+</script>
+{% endblock %}

@@ -1,5 +1,6 @@
 """Foundation fixtures only: never use AI or TikTok APIs."""
 from temporalio import activity
+
 from cloudstory.story.contracts import StoryDraft
 
 
@@ -35,14 +36,20 @@ def advance_episode(eid: str) -> str:
 def advance_auto_episode(eid: str) -> str:
     from cloudstory.config import Settings
     from cloudstory.persistence.repository import Repository
+    from cloudstory.story.series_pack import PIPELINE
     from cloudstory.workflows.live import auto_pipeline_step
     settings = Settings.load()
     repo = Repository(settings.database_url)
     run = repo.auto_run(eid)
     if not run:
         raise ValueError('Auto-run consent missing')
-    client = AutoFixtureProvider(eid) if run['request']['mode'] == 'mock' else None
-    return auto_pipeline_step(eid, repo, settings, client)
+    directed = run['policy'].get('pipeline') == PIPELINE
+    local_only = directed and run['current_stage'] in ('OWNER_REVIEW', 'BUNDLE', 'COMPLETE')
+    client = AutoFixtureProvider(eid, run['request']) if run['request']['mode'] == 'mock' and not local_only else None
+    status = auto_pipeline_step(eid, repo, settings, client)
+    if directed and status == 'AWAITING_FINAL_APPROVAL':
+        return 'READER_READY'
+    return status
 
 
 @activity.defn
@@ -54,26 +61,57 @@ def quarantine_auto_episode(eid: str) -> str:
 
 class AutoFixtureProvider:
     """Explicit zero-network mock. Reports/images are fixtures, NOT real model QC."""
-    def __init__(self, eid=None):
+    def __init__(self, eid=None, request=None):
         self.eid = eid
+        self.request = request or {}
 
     def verify_fingerprint(self, expected):
         import hashlib
         if not self.eid or expected != hashlib.sha256(('auto-mock:' + self.eid).encode()).hexdigest():
             raise ValueError('Mock fingerprint mismatch')
 
-    def generate_story(self, instruction, prompt):
+    def generate_story(self, instruction, prompt, *, reference=None):
         import json
         from uuid import uuid4
+
         from cloudstory.providers.openrouter import ProviderResult
-        return ProviderResult(json.dumps(mock_story('Auto fixture ' + uuid4().hex), ensure_ascii=False),
+        from cloudstory.story.story_writer import mock_draft, mock_package
+        if self.request.get('pipeline') == '2.2':
+            if not reference:
+                raise ValueError('Directed writer needs the frozen master')
+            package = mock_package(self.request['theme'], self.request['creative_mode'],
+                                   edit='"notes":' in prompt, rethink='"prior":' in prompt)
+            return ProviderResult(json.dumps(package, ensure_ascii=False), None, 0.0,
+                                  'mock-story-' + uuid4().hex, 'stop')
+        draft = (mock_draft(self.request['theme'], self.request['creative_mode'])
+                 if self.request.get('creative_mode') else mock_story('Auto fixture ' + uuid4().hex))
+        from cloudstory.story.creative_prompts import DIRECTOR
+        if self.request.get('auto_repair') and ('"notes":' in prompt or '"prior":' in prompt):
+            draft['panels'][-1]['action'] = 'Mock revised panel 5'
+        if DIRECTOR in prompt:
+            ideas = [dict.fromkeys(('wish','conflict','turn','payoff','relationship'), f'Fixture {i}')
+                     for i in range(3)]
+            draft = {'ideas': ideas, 'chosen': 1, 'story': draft}
+        return ProviderResult(json.dumps(draft, ensure_ascii=False),
                               None, 0.0, 'mock-story-' + uuid4().hex, 'stop')
 
-    def generate_panel(self, prompt, reference_path):
+    def generate_panel(self, prompt, reference_path, *, anchors=(), directed=False):
         import io
         from uuid import uuid4
+
         from PIL import Image
+
         from cloudstory.providers.openrouter import ProviderResult
+        if directed:
+            import json
+
+            from cloudstory.config import Settings
+            from cloudstory.rendering.renderer import mock_reader_panel
+            frame = json.loads(prompt.split('CURRENT FRAME: ', 1)[1])
+            if len(frame['references']) != len(anchors) + 1:
+                raise ValueError('Incorrect mock reference count')
+            raw = mock_reader_panel(frame, Settings.load().font_path)
+            return ProviderResult(raw, 'image/png', 0.0, 'mock-image-' + uuid4().hex)
         stream = io.BytesIO()
         Image.new('RGB', (512, 768), '#EEDFC8').save(stream, format='PNG')
         return ProviderResult(stream.getvalue(), 'image/png', 0.0, 'mock-image-' + uuid4().hex)
@@ -81,7 +119,13 @@ class AutoFixtureProvider:
     def review(self, instruction, evidence, images):
         import json
         from uuid import uuid4
-        from cloudstory.evaluation.live_qc import VERSION, TEXT_VERSION, STORY_AXES, IMAGE_AXES
+
+        from cloudstory.evaluation.live_qc import (
+            IMAGE_AXES,
+            STORY_AXES,
+            TEXT_VERSION,
+            VERSION,
+        )
         from cloudstory.providers.openrouter import ProviderResult
         data = json.loads(evidence)
         stage, sequence = data['stage'], data['sequence']
@@ -90,9 +134,23 @@ class AutoFixtureProvider:
                   'scores': {axis: 18 if stage == 'story' else 4 for axis in (STORY_AXES if stage == 'story' else IMAGE_AXES)},
                   'evidence': [{'sequence': n, 'note': 'MOCK fixture only; no model/pixel quality claim'}
                                for n in ([sequence] if stage == 'panel' else range(1, 6))], 'defects': []}
+        if data.get('creative_qc'):
+            from cloudstory.evaluation.live_qc import CREATIVE_VERSION
+            from cloudstory.evaluation.story_quality import rubric
+            report.update(schema_version=CREATIVE_VERSION, scores=rubric(stage))
+            if data.get('normalized_qc'):
+                from cloudstory.evaluation.story_quality import NORMALIZED
+                report.update(schema_version=NORMALIZED, scores=dict.fromkeys(rubric(stage), 9),
+                              reasons=dict.fromkeys(rubric(stage), 'Mock fixture'), targets=[])
+                if 'checks' in data:
+                    from cloudstory.evaluation.story_quality import DIRECTED
+                    report.update(schema_version=DIRECTED, observations=[
+                        {'id': k, 'result': 'PASS', 'evidence': 'Mô phỏng kiểm tra, không phải đánh giá hình thật.'}
+                        for k in data['checks']])
         if stage != 'story':
+            from cloudstory.story.story_v2 import copy_text
             panels = data['story']['panels'] if stage == 'final' else [data['story']['panels'][sequence-1]]
-            report['transcriptions'] = [{'sequence': p['sequence'], 'text': '\n'.join(line['text'] for line in p['dialogue'])} for p in panels]
+            report['transcriptions'] = [{'sequence': p['sequence'], 'text': copy_text(p)} for p in panels]
         return ProviderResult(json.dumps(report, ensure_ascii=False), None, 0.0, 'mock-qc-' + uuid4().hex, 'stop')
 
 
@@ -212,11 +270,14 @@ def pipeline_step(eid, repo, settings, client=None, requested_action=None, dialo
     from PIL import Image
     from cloudstory.persistence.repository import digest
     from cloudstory.rendering.storage import Storage, sha256
-    from cloudstory.rendering.renderer import render, layout, png_image
+    from cloudstory.rendering.renderer import render, layout, png_image, caption_text
     from cloudstory.rendering.exporter import bundle
-    from cloudstory.story.contracts import decode_story_response
-    from cloudstory.story.prompts import STORY_SYSTEM_PROMPT, build_story_user_prompt, build_panel_image_prompt
-    from cloudstory.providers.openrouter import OpenRouterClient, TEXT_MODEL, IMAGE_MODEL
+    from cloudstory.story.context_builder import mode_for
+    from cloudstory.story.story_writer import writer_request, read_draft, mock_draft
+    from cloudstory.story.story_v2 import lettering
+    from cloudstory.story.storyboard import storyboard
+    from cloudstory.story.prompts import episode_panel_prompt
+    from cloudstory.providers.openrouter import TEXT_MODEL, IMAGE_MODEL
     from cloudstory.providers.openrouter import ProviderResult
 
     # Snapshot validation and live gate happen before reserving any operation.
@@ -235,33 +296,25 @@ def pipeline_step(eid, repo, settings, client=None, requested_action=None, dialo
     store = Storage(settings.media_root)
     result = None
     try:
-        live = ep['provider'] == 'live'
+        mode = mode_for(context['snapshot'])
         if action == 'story':
-            if live:
-                provider = client or OpenRouterClient(live=True)
-                # Complete source bytes/version are snapshotted, never read as new canon mid-run.
-                prompt = (build_story_user_prompt(ep['theme']) +
-                          '\nTránh lặp cốt truyện/chủ đề/payoff trong history; DRAFT không phải canon. '
-                          'Chỉ Mây 8 tuổi, không nhân vật phụ. Thoại ngắn để render ở caption band.\nContext snapshot:\n' +
-                          json.dumps(context['snapshot'], ensure_ascii=False))
-                sources = '\n'.join(s['text'] for s in context['sources'].values())
-                system = sources + '\nOVERRIDE FOR THIS APPROVED SLICE: Mây 8 tuổi only; unresolved conflicts remain unknown.\n' + STORY_SYSTEM_PROMPT
-                result = provider.generate_story(system, prompt)
-            else:
-                prompt = 'mock-story/v2'
-                result = ProviderResult(json.dumps(mock_story(ep['theme']), ensure_ascii=False), None, 0.0, 'mock-story')
+            system, prompt = writer_request(context, ep['theme']) if mode else ('', 'mock-story/v2')
+            fixture = mock_draft(ep['theme'], mode) if mode else mock_story(ep['theme'])
+            result = ProviderResult(json.dumps(fixture, ensure_ascii=False), None, 0.0, 'mock-story')
             raw = result.content.encode('utf-8')
             blob = store.put(eid, 'story', raw)
             store.receipt(eid, action, receipt(result, blob, prompt, context['sha256']))
-            story = decode_story_response(result.content).to_dict()
+            story = read_draft(result.content, context['snapshot']).to_dict()
             for panel in story['panels']:
-                layout('\n'.join(line['text'] for line in panel['dialogue']), settings.font_path)
+                layout(caption_text(lettering(panel)), settings.font_path)
             ref = Path(settings.reference_path).read_bytes()
             if sha256(ref) != '53706314f591042017037e7848d688f58400ae7a67294c06f3d90de0b7354853':
                 raise ValueError('Reference source changed; new approval needed')
             ref_blob = store.put(eid, 'reference', ref)
             lineage = {'source': blob, 'context_sha256': context['sha256'], 'model': TEXT_MODEL,
-                       'prompt_sha256': sha256(prompt.encode()), 'system_sha256': sha256(system.encode()) if live else None}
+                       'prompt_sha256': sha256(prompt.encode()), 'system_sha256': sha256(system.encode()) if mode else None}
+            if mode:
+                lineage.update(model='mock', writer_version=context['snapshot']['writer'])
             return repo.settle(eid, action, {'story': story, 'story_lineage': lineage,
                 'reference': {'blob': ref_blob, 'note': 'Concept sheet; approve exact bytes for this episode'}},
                 result.cost_usd, result.request_id,
@@ -270,22 +323,12 @@ def pipeline_step(eid, repo, settings, client=None, requested_action=None, dialo
         if action == 'anchor' or action.startswith('panel_'):
             story = artifacts['story']['content']
             panel_number = 1 if action == 'anchor' else int(action[-2:])
-            panel = story['panels'][panel_number-1]
-            prompt = build_panel_image_prompt(
-                story['title'], panel,
-                story_theme=story.get('theme', ''), story_summary=story.get('summary', ''),
-                dialogue_in_image=dialogue_in_image,
-            )
+            prompt = episode_panel_prompt(story, panel_number, bubbles=dialogue_in_image)
             ref_blob = artifacts['reference']['content']['blob']
             store.read(eid, ref_blob)  # Verify approved reference bytes before side effect.
-            if live:
-                provider = client or OpenRouterClient(live=True)
-                reference_path = store.root / str(eid) / f"reference-{ref_blob['sha256']}"
-                result = provider.generate_panel(prompt, reference_path)
-            else:
-                stream = io.BytesIO()
-                Image.new('RGB', (512, 768), '#EEDFC8').save(stream, format='PNG')
-                result = ProviderResult(stream.getvalue(), 'image/png', 0.0, f'mock-{action}')
+            stream = io.BytesIO()
+            Image.new('RGB', (512, 768), '#EEDFC8').save(stream, format='PNG')
+            result = ProviderResult(stream.getvalue(), 'image/png', 0.0, f'mock-{action}')
             blob = store.put(eid, action, result.content)
             store.receipt(eid, action, receipt(result, blob, prompt, context['sha256']))
             png_image(result.content)
@@ -294,6 +337,8 @@ def pipeline_step(eid, repo, settings, client=None, requested_action=None, dialo
                        'story_sha256': artifacts['story']['sha256'], 'reference_sha256': ref_blob['sha256'],
                        'prompt_sha256': sha256(prompt.encode()), 'context_sha256': context['sha256'],
                        'request_id': result.request_id}
+            if mode:
+                content['storyboard'] = storyboard(story)[panel_number-1]
             return repo.settle(eid, action, {action: content}, result.cost_usd, result.request_id,
                                 ('AWAITING_ANCHOR_APPROVAL' if action == 'anchor' else
                                  'PANELS_IN_PROGRESS' if requested_action else 'GENERATING_PANELS'))
@@ -305,7 +350,7 @@ def pipeline_step(eid, repo, settings, client=None, requested_action=None, dialo
                 source = artifacts['anchor' if number == 1 else f'panel_{number:02d}']['content']['blob']
                 raw = store.read(eid, source)
                 source_artifact = artifacts['anchor' if number == 1 else f'panel_{number:02d}']['content']
-                rendered, metadata = render(raw, panel['dialogue'], settings.font_path,
+                rendered, metadata = render(raw, lettering(panel), settings.font_path, creative=bool(mode),
                                             dialogue_in_image=bool(source_artifact.get('dialogue_in_image')))
                 blob = store.put(eid, f'render_{number:02d}', rendered)
                 outputs[f'render_{number:02d}'] = {'blob': blob, 'raw': source, **metadata}

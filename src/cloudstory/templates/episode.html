@@ -2,6 +2,9 @@
 {% set current = episode.artifacts | selectattr('revision', 'equalto', episode.revision) | list %}
 {% set stories = current | selectattr('kind', 'equalto', 'story') | list %}
 {% set story = stories[0] if stories else none %}
+{% set creative = story and story.content.schema_version == 'may-story/v2' %}
+{% set automatic = episode.approval_mode in ('auto', 'auto_until_final') %}
+{% set names = {'MAY':'Mây', 'MOTHER':'Mẹ', 'FATHER':'Ba', 'may':'Mây'} %}
 {% set refs = current | selectattr('kind', 'equalto', 'reference') | list %}
 {% set ref = refs[0] if refs else none %}
 {% set finals = current | selectattr('kind', 'equalto', 'final') | list %}
@@ -35,14 +38,16 @@
 {% set money = namespace(total=0, unknown=false) %}
 {% for op in episode.operations %}{% set money.total = money.total + op.cost_usd %}{% if op.cost_unknown is defined and op.cost_unknown %}{% set money.unknown = true %}{% endif %}{% endfor %}
 {% macro approved(a) -%}
-  {% if episode.approval_mode == 'auto' %}<span class="pill">Duyệt tự động</span>{% else %}
+  {% if automatic %}
+  {% if a.kind == 'final' and episode.policy_version == 'auto-episode/v2' %}<a class="btn btn-primary" href="/auto-run-v2/{{ episode.id }}">Đọc và duyệt bản cuối</a>
+  {% else %}<span class="pill">Duyệt tự động</span>{% endif %}{% else %}
   {% set matches = episode.approvals | selectattr('kind','equalto',a.kind) | selectattr('revision','equalto',a.revision) | selectattr('sha256','equalto',a.sha256) | list %}
   {% if matches %}<span class="pill">✓ Đã duyệt bản này</span>{% else %}<button class="btn btn-primary" data-kind="{{ a.kind }}" data-revision="{{ a.revision }}" data-hash="{{ a.sha256 }}">{{ {'story':'Duyệt kịch bản','reference':'Duyệt reference','anchor':'Duyệt ảnh đầu','final':'Duyệt bộ ảnh & đóng gói'}.get(a.kind,'Duyệt bản này') }}</button>{% endif %}
   {% endif %}
 {%- endmacro %}
 {% block title %}{{ story.content.title if story else 'Tập truyện đang chuẩn bị' }} · Mây Studio{% endblock %}
 {% block main %}
-  {% if episode.approval_mode == 'auto' %}<a class="btn btn-primary" href="/auto-run/{{ episode.id }}">Theo dõi Auto Run →</a>{% endif %}
+  {% if automatic %}<a class="btn btn-primary" href="{{ '/auto-run-v2/' if episode.policy_version == 'auto-episode/v2' else '/auto-run/' }}{{ episode.id }}">{{ 'Đọc và duyệt bản cuối' if episode.reader_ready and episode.status == 'AWAITING_FINAL_APPROVAL' else 'Theo dõi Auto Run' }} →</a>{% endif %}
   <div class="breadcrumb"><a href="/review">Xưởng truyện</a><span aria-hidden="true">/</span><span>Tập {{ episode.id | string | truncate(8,true,'') }}</span></div>
   <div class="hero"><div><p class="eyebrow">Review tập truyện · Bản {{ episode.revision }}</p><div class="status-line"><span class="pill {{ 'pill-live' if episode.provider == 'live' else 'pill-neutral' }}">{{ 'LIVE · Có phí' if episode.provider == 'live' else 'MOCK ONLY · Dữ liệu thử' }}</span><span class="pill pill-neutral">{{ labels.get(episode.status, 'Workflow đang xử lý') }}</span></div><h1>{{ story.content.title if story else 'Một câu chuyện đang thành hình.' }}</h1><p class="lede">{{ story.content.summary if story else 'Story đang được tạo. Không cần duyệt để workflow tiếp tục.' }}</p></div><div class="actions"><button class="btn" id="refresh" type="button">↻ Cập nhật</button>{% if bundles and episode.status == 'COMPLETE' %}<a class="btn btn-primary" href="/episodes/{{ episode.id }}/artifacts/bundle">Tải gói ZIP ↗</a>{% endif %}</div></div>
   <nav class="card progress" aria-label="Tiến trình tập truyện">
@@ -54,7 +59,28 @@
     <div class="stack">
       <section class="card pad" aria-labelledby="story-title">
         <div class="section-head"><div><p class="eyebrow">01 · Kịch bản</p><h2 id="story-title">Năm khung hình, một câu chuyện</h2></div><span class="pill pill-neutral">{{ story.content.panels | length if story else 0 }} / 5 cảnh</span></div>
-        {% if story %}<div>{% for panel in story.content.panels %}<article class="scene"><span class="scene-num">{{ '%02d' | format(panel.sequence) }}</span><div><h3>Cảnh {{ panel.sequence }}</h3><p class="scene-setting">{{ panel.setting }}</p><p>{{ panel.action }}</p>{% for line in panel.dialogue %}<div class="dialogue"><span class="sr-only">{{ line.speaker }} nói: </span>“{{ line.text }}”</div>{% endfor %}<p class="camera">{{ panel.emotion }} &nbsp; · &nbsp; {{ panel.camera }}</p></div></article>{% endfor %}</div>
+        {% if story %}
+        {% if creative %}
+          <p class="side-heading">V2 · {{ story.content.theme }}</p>
+          <p>{{ story.content.premise }}</p><p class="subtle">Chi tiết xuyên suốt: {{ story.content.central_detail }}</p>
+          {% for qc in current if qc.kind == 'story_qc' %}
+          <details class="note"><summary>Biên tập · {{ total_score(qc.content.report) }}/100 · {{ 'Đạt QC' if automatic and qc.content.passed else 'Chờ bạn duyệt' if qc.content.passed else 'Cần xem lại' }}</summary>
+            {% for note in qc.content.report.evidence %}<p>Cảnh {{ note.sequence }}: {{ note.note }}</p>{% endfor %}
+            {% for issue in qc.content.report.defects %}<p>{{ issue }}</p>{% endfor %}
+          </details>
+          {% endfor %}
+        {% endif %}
+        <div>{% for panel in story.content.panels %}
+          <article class="scene"><span class="scene-num">{{ '%02d' | format(panel.sequence) }}</span>
+          <div><h3>Cảnh {{ panel.sequence }}{% if creative %} · Mây {{ panel.age }} tuổi{% endif %}</h3>
+          {% if creative %}<p class="scene-setting">{{ panel.location }} · {% for person in panel.characters %}{{ names[person] }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
+          <p class="scene-setting">{{ panel.setting }}</p><p>{{ panel.action }}</p>
+          {% if panel.narration %}<p><em>Lời dẫn: {{ panel.narration }}</em></p>{% endif %}
+          {% for line in panel.dialogue %}<div class="dialogue"><strong>{{ names.get(line.speaker, line.speaker) }}:</strong> “{{ line.text }}”</div>
+          {% else %}<p class="subtle">Không thoại</p>{% endfor %}
+          {% if panel.in_scene_text %}<p>Chữ trên vật: {{ panel.in_scene_text }}</p>{% endif %}
+          <p class="camera">{{ panel.emotion }} · {{ panel.emotional_purpose if creative else panel.camera }}</p>
+          </div></article>{% endfor %}</div>
             <div class="approval-bar"><p class="subtle">Duyệt kịch bản và reference trước khi bắt đầu tạo ảnh.</p>{% if episode.status == 'AWAITING_STORY_APPROVAL' %}{{ approved(story) }}{% else %}<span class="pill pill-neutral">{{ 'Panel sẽ chạy tự động' if episode.status == 'STORY_READY' else 'Story đã lưu' }}</span>{% endif %}</div>
         {% else %}<div class="empty"><h3>Đang chờ kịch bản</h3><p>Bấm Cập nhật để xem trạng thái mới, không tạo thêm request.</p></div>{% endif %}
       </section>
@@ -62,7 +88,7 @@
         {% if ref %}<div class="reference-layout"><div>{% if ref.content.blob is defined %}<a class="reference-preview" href="/episodes/{{ episode.id }}/artifacts/reference" target="_blank" rel="noopener"><img loading="lazy" alt="Concept sheet nhận diện Mây, nhấp để xem kích thước đầy đủ" src="/episodes/{{ episode.id }}/artifacts/reference"></a>{% else %}<div class="note">Reference mock — không phải ảnh tham chiếu thật.</div>{% endif %}</div><div><h3>Một reference, xuyên suốt cả tập.</h3><p class="subtle">Dùng để giữ nhận diện và phong cách, không phải ảnh xuất bản.</p>{% if episode.status == 'AWAITING_STORY_APPROVAL' %}{{ approved(ref) }}{% else %}<span class="pill pill-neutral">Reference được dùng tự động</span>{% endif %}</div></div>{% else %}<p class="subtle">Reference sẽ xuất hiện khi story được lưu.</p>{% endif %}
       </section>
       <section class="card pad" aria-labelledby="panels-title"><div class="section-head"><div><p class="eyebrow">03 — 04 · Minh họa</p><h2 id="panels-title">Từng cảnh đang thành hình</h2></div><span class="pill pill-neutral">Ảnh gốc · 2:3</span></div>
-       {% if episode.approval_mode != 'auto' %}
+       {% if not automatic %}
        {% if panel_plan.next %}<div class="approval-bar"><div><p class="side-heading">Panel kế tiếp: {{ '%02d' | format(panel_plan.next) }}{% if panel_plan.next == 1 %} · Ảnh đầu{% endif %}</p><p class="subtle">Tạo ngay trong episode này; không cần nhập lại ID ở trang khác.</p></div>{% if episode.provider == 'live' %}<label class="note"><input id="confirm-live-panel" type="checkbox"> Tôi xác nhận gọi AI tạo ảnh; có thể phát sinh phí.</label>{% endif %}<button class="btn btn-primary" id="generate-next-panel" type="button" data-episode-id="{{ episode.id }}" data-revision="{{ episode.revision }}" data-sequence="{{ panel_plan.next }}" data-provider="{{ episode.provider }}">Tạo ảnh panel {{ '%02d' | format(panel_plan.next) }}</button></div>
         {% elif episode.provider in ['live', 'pipeline_mock'] and story and refs and story_approval and reference_approval and 'anchor' in current_kinds and not anchor_approval and episode.status not in ['CANCELLED', 'UNKNOWN', 'BLOCKED_COST', 'BLOCKED_CONTENT'] %}<p class="note">Hãy duyệt ảnh đầu (anchor) để mở bước tạo panel tiếp theo.</p>
         {% elif episode.provider in ['live', 'pipeline_mock'] and (not story_approval or not reference_approval) and episode.status not in ['CANCELLED', 'UNKNOWN', 'BLOCKED_COST', 'BLOCKED_CONTENT'] %}<p class="note">Cần duyệt cả kịch bản và reference trước khi tạo ảnh đầu.</p>{% endif %}
@@ -72,6 +98,9 @@
         {% elif episode.provider in ['live', 'pipeline_mock'] and (not story_approval or not reference_approval) and episode.status not in ['CANCELLED', 'UNKNOWN', 'BLOCKED_COST', 'BLOCKED_CONTENT'] %}<p class="note">Cần duyệt cả kịch bản và reference trước khi bắt đầu batch tạo ảnh.</p>{% endif %}
        {% endif %}
         <p id="panel-generation-result" class="feedback" role="status" aria-live="polite"></p>
+        {% if creative and episode.provider == 'live' and episode.status == 'REVIEW_READY' %}
+          <button type="button" id="creative-finalize" class="btn btn-primary">Hoàn thiện và kiểm tra 5 ảnh · có phí</button>
+        {% endif %}
         <div class="gallery">
         {% for kind in ['anchor','panel_02','panel_03','panel_04','panel_05'] %}{% set candidates = current | selectattr('kind','equalto',kind) | list %}{% set a = candidates[0] if candidates else none %}<figure class="panel-card">{% if a and a.content.blob is defined %}<a href="/episodes/{{ episode.id }}/artifacts/{{ kind }}" target="_blank" rel="noopener"><img loading="lazy" alt="Ảnh gốc cảnh {{ loop.index }}; nhấp để xem đầy đủ" src="/episodes/{{ episode.id }}/artifacts/{{ kind }}"></a>{% else %}<div class="placeholder"><b>{{ '%02d' | format(loop.index) }}</b><span>{{ 'Artifact mock · Không có ảnh thật' if a else 'Chưa có ảnh được lưu' }}</span></div>{% endif %}<figcaption><strong>Panel {{ '%02d' | format(loop.index) }}</strong><span class="subtle">{{ 'Ảnh đầu · Anchor' if loop.first else 'Ảnh gốc' }}</span></figcaption>{% if kind == 'anchor' and a and episode.status == 'AWAITING_ANCHOR_APPROVAL' %}<div class="pad">{{ approved(a) }}</div>{% endif %}</figure>{% endfor %}
         </div><p class="subtle">Batch tạo ảnh tuần tự; ảnh đầu cần được duyệt trước khi tiếp tục panel 02–05. Request trùng không tạo ảnh trùng.</p></section>
@@ -89,6 +118,17 @@
   document.querySelector('#refresh').onclick=()=>location.reload();document.querySelector('#refresh-side').onclick=()=>location.reload();
   document.querySelectorAll('[data-kind]').forEach(b=>b.onclick=async()=>{b.disabled=true;try{const r=await fetch('/episodes/{{ episode.id }}/approvals',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:b.dataset.kind,revision:Number(b.dataset.revision),sha256:b.dataset.hash})});document.querySelector('#result').textContent=r.ok?'Đã ghi nhận duyệt đúng bản này. Đang cập nhật tiến trình…':'Chưa thể duyệt ('+r.status+'). Trạng thái hoặc hash có thể đã thay đổi; hãy cập nhật trang.';if(r.ok)setTimeout(()=>location.reload(),500);}catch(e){document.querySelector('#result').textContent='Chưa nhận được xác nhận từ server. Cập nhật để kiểm tra trạng thái; không bấm gửi lại liên tục.';}finally{b.disabled=false;}});
   const generateButton=document.querySelector('#generate-next-panel');
+  document.querySelector('#creative-finalize')?.addEventListener('click', async event => {
+    if (!window.confirm('Xác nhận dùng ngân sách Live để kiểm tra bộ ảnh cuối? Chưa xuất bản.')) return;
+    event.currentTarget.disabled=true;
+    const result=document.querySelector('#panel-generation-result');
+    try {
+      const response=await fetch('/api/v1/episodes/{{ episode.id }}/finalize',{
+        method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({revision:{{ episode.revision }}})});
+      result.textContent=response.ok?'Đã xếp hàng. Cập nhật để xem kết quả.':`Chưa thể hoàn thiện (${response.status}).`;
+    } catch { result.textContent='Chưa rõ kết quả. Cập nhật trạng thái trước khi gửi lại.'; }
+  });
   if(generateButton){generateButton.onclick=async()=>{
     const sequence=Number(generateButton.dataset.sequence), eid=generateButton.dataset.episodeId;
     if(generateButton.dataset.provider==='live'&&!document.querySelector('#confirm-live-panel').checked){document.querySelector('#panel-generation-result').textContent='Hãy xác nhận chi phí có thể phát sinh trước khi tạo ảnh Live.';return;}
@@ -98,7 +138,13 @@
     const idempotencyKey=`review-panel:${eid}:r${generateButton.dataset.revision}:s${sequence}`;
     result.textContent='Đang gửi yêu cầu tạo ảnh…';
     try{
+      {% if creative and episode.provider == 'live' %}
+      const response=await fetch(`/api/v1/episodes/${encodeURIComponent(eid)}/panels/${sequence}/generate-with-dialogue`,{
+        method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':idempotencyKey},credentials:'same-origin',
+        body:JSON.stringify({confirm_live:document.querySelector('#confirm-live-panel').checked})});
+      {% else %}
       const response=await fetch(`/api/v1/episodes/${encodeURIComponent(eid)}/panels/${sequence}/generate`,{method:'POST',headers:{'Idempotency-Key':idempotencyKey},credentials:'same-origin'});
+      {% endif %}
       const payload=await response.json();
       if(!response.ok){result.textContent=`Chưa thể tạo panel (${response.status}). ${payload.detail||'Kiểm tra approvals và trạng thái episode.'}`;generateButton.disabled=false;return;}
       result.textContent='Đã nhận yêu cầu. Đang chờ ảnh được lưu…';
