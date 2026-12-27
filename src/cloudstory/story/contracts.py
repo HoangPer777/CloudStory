@@ -53,6 +53,9 @@ class StoryDraft:
     def from_dict(cls, value: Any) -> "StoryDraft":
         if not isinstance(value, dict):
             raise ContractError("Story must be a JSON object")
+        if value.get('schema_version') == 'may-story/v2':
+            from .story_v2 import parse_story
+            return parse_story(value)
         required = {"schema_version", "status", "title", "theme", "summary", "panels"}
         if set(value) != required:
             raise ContractError("Story fields do not match the required contract")
@@ -125,9 +128,14 @@ def validate_story(story: StoryDraft) -> None:
             raise ContractError("Unapproved/unknown dialogue speaker")
 
 
-def decode_story_response(text: str) -> StoryDraft:
+def decode_story_response(text: str, *, creative_mode=None) -> StoryDraft:
     try:
         value = json.loads(text)
     except (TypeError, json.JSONDecodeError) as exc:
         raise ContractError("Model response was not valid JSON") from exc
+    if creative_mode is not None:
+        from .story_v2 import parse_story
+        return parse_story(value, creative_mode)
+    if isinstance(value, dict) and value.get('schema_version') != 'may-story/v1':
+        raise ContractError('Legacy runs require V1')
     return StoryDraft.from_dict(value)

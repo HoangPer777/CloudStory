@@ -15,7 +15,14 @@
       @media(max-width:760px){.shell{padding:0 18px}.topbar-inner{min-height:72px}.nav{gap:15px}.nav .local-label{display:none}.brand{font-size:18px}.hero{display:block}.hero>.actions{margin-top:18px}.layout{grid-template-columns:1fr}.sidebar{position:static}.progress{padding:17px 14px;gap:8px}.step strong{font-size:10px}.step-number{width:24px;height:24px}.step:not(:last-child):after{left:31px;top:12px}.form-grid{grid-template-columns:1fr;gap:0}.reference-layout{grid-template-columns:1fr 1fr}.episode-row{align-items:flex-start;padding:18px;gap:12px}.row-end{flex-direction:column;align-items:flex-end;gap:4px}.approval-bar{align-items:flex-start;flex-direction:column}.approval-bar .btn{width:100%}.section-head{align-items:flex-start}.lede{font-size:14px}.scene{grid-template-columns:25px minmax(0,1fr);gap:9px}.metric{font-size:28px}}
       @media(max-width:420px){.gallery,.reference-layout{grid-template-columns:1fr}.topbar .pill{display:none}.pad{padding:18px}.step strong{font-size:9px}.row-end .pill{font-size:10px}}
       @media(prefers-reduced-motion:no-preference){.btn,.episode-row{transition:background .15s,border-color .15s}}
-      h1{letter-spacing:normal;font-kerning:normal}
+      h1{letter-spacing:normal;font-kerning:normal}.manual-title{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+      .episode-row h3,.nav{overflow-wrap:anywhere}.nav{flex-wrap:wrap}.nav a{min-height:40px;display:flex;align-items:center}
+      .auto-start,.episode-list{min-width:0}.episode-list{grid-template-columns:minmax(0,1fr)}
+      .auto-start input::placeholder,.auto-start .subtle,.episode-row .subtle{color:#56675b}
+      .auto-start .form-grid{grid-template-columns:minmax(0,1fr)}.auto-start .field{margin-bottom:14px}
+      .auto-start .actions{margin-top:20px}.auto-start .subtle:empty{display:none}
+      .auto-start .subtle{margin-top:14px;margin-bottom:0}
+      @media(max-width:680px){.topbar-inner{flex-direction:column;align-items:flex-start;gap:8px;padding:12px 0}.nav{gap:8px 17px}.section-head{flex-wrap:wrap}.episode-row{flex-wrap:wrap}.row-end{flex-direction:row}.auto-start .btn{width:100%}}
     `);
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, studioSheet];
   </script>
@@ -23,39 +30,129 @@
 <body>
   <header class="topbar"><div class="shell topbar-inner">
     <a class="brand" href="/review" aria-label="Mây Studio, danh sách tập"><span class="brand-mark" aria-hidden="true">☁</span><span>Mây Studio<small>Ngày xưa Mây muốn…</small></span></a>
-    <nav class="nav" aria-label="Điều hướng chính"><a href="/review">Xưởng truyện</a><span class="local-label"><span class="local-dot"></span>Không gian local</span><span class="pill pill-neutral">BẢN THỬ NGHIỆM</span></nav>
+    <nav class="nav" aria-label="Điều hướng chính"><a href="/review">Xưởng truyện</a><a href="/auto-run-v2">Tạo tập V2.2</a><a href="/manual">Manual</a><a href="/auto-run">Auto Run V1</a></nav>
   </div></header>
   <main class="shell">
     {% block main %}
-    <div class="hero"><div><p class="eyebrow">Mỗi câu chuyện, một niềm vui nhỏ</p><h1>Xưởng truyện của Mây.</h1><p class="lede">Từ một ý tưởng nhỏ đến năm khung tranh. Hệ thống tự tạo nội dung; bạn xem lại khi hoàn tất.</p></div><span class="pill">{{ episodes | length }} tập gần đây</span></div>
+    <div class="hero"><div><p class="eyebrow">Mây Studio · V2.2</p><h1>Xưởng truyện của Mây.</h1><p class="lede">Một tập gồm năm tranh riêng và một bản PDF. Bạn có thể đọc trước khi duyệt xuất ZIP.</p></div><span class="pill">{{ episodes | length }} tập gần đây</span></div>
     <div class="layout">
       <div class="stack">
         <section class="card pad" aria-labelledby="create-title">
-          <div class="section-head"><div><p class="eyebrow">Bắt đầu sáng tác</p><h2 id="create-title">Hôm nay, Mây muốn kể gì?</h2></div><span class="pill pill-neutral">01 → 05 panel</span></div>
-          <form id="create">
-            <div class="form-grid"><div class="field"><label for="theme">Chủ đề của tập</label><input id="theme" name="theme" placeholder="Một chiếc ghế nhỏ dành cho nắng ghé chơi…" required maxlength="500" autocomplete="off"></div></div>
-            <p id="mode-note" class="note">Chế độ mock tạo fixture và ảnh placeholder; không gọi AI hoặc phát sinh phí.</p>
-            <button class="btn btn-primary" id="create-button" type="submit">Bắt đầu câu chuyện <span aria-hidden="true">↗</span></button>
-            <p id="error" role="alert" class="subtle"></p>
+          <div class="section-head"><div><p class="eyebrow">Bắt đầu sáng tác</p><h2 id="create-title">Hôm nay, Mây muốn kể gì?</h2></div><span class="pill">Mock · Không tính phí</span></div>
+          <form id="create" class="auto-start">
+            <div class="form-grid"><div class="field"><label for="theme">Chủ đề (không bắt buộc)</label><input id="theme" name="theme" placeholder="Để trống cho Mây tự chọn…" maxlength="500" autocomplete="off"></div></div>
+            <p id="mode-note" class="note">Bản thử dùng tập mẫu “Ca sáng của mặt trời”. Chủ đề được lưu với tập nhưng không thay đổi kịch bản mẫu. Không gọi AI, không đăng TikTok.</p>
+            <div class="actions"><button class="btn btn-primary" id="create-button" type="submit">Tạo tập mẫu cho Mây <span aria-hidden="true">↗</span></button><a class="btn" href="/auto-run-v2">Chọn mốc tuổi</a></div>
+            <p id="error" role="status" aria-live="polite" class="subtle"></p>
           </form>
         </section>
         <section aria-labelledby="list-title"><div class="section-head list-title"><div><p class="eyebrow">Bàn làm việc</p><h2 id="list-title">Các tập gần đây</h2></div><a class="btn" href="/review">↻ Cập nhật</a></div>
           <div class="episode-list">
           {% for episode in episodes %}
-            <a class="card episode-row" href="/review/{{ episode.id }}"><div><h3>{{ episode.theme }}</h3><p class="subtle">Tập {{ episode.id | string | truncate(8, true, '') }} · Bản {{ episode.revision }}</p></div><div class="row-end"><span class="pill {% if episode.provider == 'live' %}pill-live{% else %}pill-neutral{% endif %}">{{ 'Live · Có phí' if episode.provider == 'live' else 'Mock · Không gọi AI' }}</span><span class="arrow" aria-hidden="true">↗</span><span class="sr-only">Mở trang duyệt</span></div></a>
-          {% else %}<div class="empty"><h3>Trang giấy vẫn còn trống.</h3><p>Bắt đầu bằng một chủ đề phía trên. Tập truyện sẽ xuất hiện ở đây.</p></div>{% endfor %}
+            {% set monitor = '/auto-run-v2/' if episode.policy_version == 'auto-episode/v2' else '/review/' %}
+            <a class="card episode-row" href="{{ monitor }}{{ episode.id }}"><div><h3>{{ episode.theme }}</h3><p class="subtle">Tập {{ episode.id | string | truncate(8, true, '') }} · Bản {{ episode.revision }}
+              {% if episode.pipeline == '2.2' %} · V2.2{% if episode.status == 'AWAITING_FINAL_APPROVAL' %} · Có bản đọc{% elif episode.status == 'COMPLETE' %} · Đã có ZIP{% endif %}{% endif %}</p></div><div class="row-end"><span class="pill {% if episode.provider == 'live' %}pill-live{% else %}pill-neutral{% endif %}">{{ 'Live · Có phí' if episode.provider == 'live' else 'Mock · Không gọi AI' }}</span><span class="arrow" aria-hidden="true">↗</span><span class="sr-only">Mở trang duyệt</span></div></a>
+          {% else %}<div class="empty"><h3>Trang giấy vẫn còn trống.</h3><p>Bấm “Tạo tập mẫu cho Mây” để thử. Tập truyện sẽ xuất hiện ở đây.</p></div>{% endfor %}
           </div>
         </section>
       </div>
-      <aside class="stack"><div class="intro-callout"><div class="intro-symbol" aria-hidden="true">✧</div><p class="eyebrow">Một chút chậm rãi</p><h2>Để Mây vẫn luôn là Mây.</h2><p class="subtle">Story và năm panel được tạo tự động. Bạn xem lại khi tập đã hoàn tất.</p><div class="divider"></div><p class="subtle">Không tự đăng TikTok. Chế độ hiện tại chỉ tạo mock.</p></div><div class="card pad"><p class="side-heading">Quy trình</p><p class="subtle">Story → 5 panel → Review</p><span class="pill">Review không chặn pipeline</span></div></aside>
+      <aside class="stack"><div class="intro-callout"><div class="intro-symbol" aria-hidden="true">✧</div><p class="eyebrow">Quy trình của một tập</p><h2>Để Mây vẫn luôn là Mây.</h2><p>Chọn một trong ba ý tưởng, viết kịch bản và đặt góc máy cho từng cảnh.</p><p>Vẽ lần lượt năm ảnh, kiểm tra từng ảnh rồi đọc lại cả tập.</p><div class="divider"></div><p>Bạn duyệt bản cuối để xuất ZIP. Việc duyệt không gọi lại AI.</p></div></aside>
     </div>
     {% endblock %}
     <footer class="footer-note">Mây Studio · Nội dung nháp không tự trở thành canon · Chưa phải phê duyệt đăng bài</footer>
   </main>
+  {% if episodes is defined or (episode is defined and episode is none) %}
+  <script>
+    function directedRequest(theme, timeline='AUTO'){
+      return {theme:theme.trim(),mode:'mock',approval_mode:'auto_until_final',pipeline:'2.2',
+        creative_mode:timeline,writer_vision:true,panel_references:true,auto_repair:true,
+        stop_usd:'0.50',budget_mode:'stop-between-calls',confirm_paid:false,data_consent:false,accept_soft_overrun:false};
+    }
+    function startEpisode(form,button,message,requestBody){
+      const storageKey='cloudstory.auto.v2.pending';
+      const readPending=()=>{
+        const raw=sessionStorage.getItem(storageKey);
+        if(raw===null) return null;
+        const saved=JSON.parse(raw);
+        if(typeof saved?.key!=='string' || !saved.key.trim() || saved.key.length>128 ||
+           !saved.body || typeof saved.body.theme!=='string' || saved.body.approval_mode!=='auto_until_final'){
+          throw new Error('Invalid pending episode');
+        }
+        return saved;
+      };
+      try {
+        const pending=readPending();
+        if(pending){
+          const saved=pending.body;
+          const timeline=form.querySelector('#timeline');
+          message.textContent='Có yêu cầu chưa rõ kết quả. Giữ nguyên lựa chọn và gửi lại cùng mã để đối soát.';
+          if(saved.pipeline==='2.2' && saved.mode==='mock'){
+            form.querySelector('#theme').value=saved.theme;
+            if(timeline) timeline.value=saved.creative_mode;
+            else if(saved.creative_mode!=='AUTO' || form.querySelector('#theme').value!==saved.theme){
+              button.disabled=true;
+              message.textContent='Yêu cầu trước có tùy chọn riêng. Mở “Chọn mốc tuổi” để đối soát đúng yêu cầu.';
+            }
+          } else if(!timeline){
+            button.disabled=true;
+            message.textContent='Yêu cầu V2.1 chưa rõ kết quả. Mở “Chọn mốc tuổi” để kiểm tra trước khi tạo tập khác.';
+          } else if(!saved.pipeline){
+            form.querySelector('#version').value='2.1';
+            form.querySelector('#version').dispatchEvent(new Event('change'));
+            form.querySelector('#theme').value=saved.theme;
+            timeline.value=saved.creative_mode;
+            form.querySelector('#vision').checked=saved.writer_vision;
+            form.querySelector('#refs').checked=saved.panel_references;
+            form.querySelector('#repair').checked=saved.auto_repair;
+            form.querySelector('#budget').value=saved.stop_usd;
+            if(saved.mode==='live'){
+              message.textContent='Chưa rõ kết quả yêu cầu Live V2.1. Kiểm tra danh sách tập. Để đối soát bằng mã cũ, bạn phải chọn lại Live và xác nhận từng quyền.';
+            }
+          }
+        }
+      } catch {
+        button.disabled=true;message.textContent='Không đọc được mã yêu cầu. Kiểm tra danh sách tập trước khi tiếp tục.';
+      }
+      form.onsubmit=async event=>{
+        event.preventDefault();
+        if(button.disabled) return;
+        const body=requestBody();
+        let pending,key;
+        try {
+          pending=readPending();
+          if(pending && JSON.stringify(body)!==JSON.stringify(pending.body)){
+            message.textContent='Chưa rõ kết quả lần trước. Không tạo thêm lượt; hãy kiểm tra danh sách tập.';return;
+          }
+          key=pending?.key??crypto.randomUUID();
+          sessionStorage.setItem(storageKey,JSON.stringify({key,body}));
+        } catch {
+          message.textContent='Không lưu được mã chống trùng. Chưa gửi yêu cầu tạo tập.';return;
+        }
+        button.disabled=true;message.textContent='Đang mở tập…';
+        try {
+          const response=await fetch('/api/v2/episodes/run',{method:'POST',credentials:'same-origin',
+            headers:{'Content-Type':'application/json','Idempotency-Key':key},body:JSON.stringify(body)});
+          const data=await response.json();
+          if(!response.ok){
+            if(response.status<400 || response.status>=500) throw new Error();
+            if(!pending) sessionStorage.removeItem(storageKey);
+            message.textContent=response.status===401?'Cần đăng nhập chủ xưởng để tạo tập.':
+              (typeof data.detail==='string'?data.detail:`Yêu cầu bị từ chối (${response.status}).`);
+            button.disabled=false;return;
+          }
+          if(!data.episode_id || data.review_url!=='/auto-run-v2/'+data.episode_id) throw new Error();
+          sessionStorage.removeItem(storageKey);location.assign(data.review_url);
+        } catch {
+          message.textContent='Chưa rõ kết quả. Gửi lại cùng mã để đối soát.';button.disabled=false;
+        }
+      };
+    }
+  </script>
+  {% endif %}
   {% block scripts %}
   <script>
-    const form=document.querySelector('#create'), button=document.querySelector('#create-button'), error=document.querySelector('#error');
-    form.onsubmit=async e=>{e.preventDefault();button.disabled=true;error.textContent='';try{const r=await fetch('/api/v1/stories/generate',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({theme:document.querySelector('#theme').value})});const data=await r.json();if(!r.ok)throw Error('Chưa tạo được story ('+r.status+'). '+JSON.stringify(data.detail??'Vui lòng kiểm tra trạng thái workflow.'));location.href=data.review_url;}catch(e){error.textContent=e.message;}finally{button.disabled=false;}};
+    startEpisode(document.querySelector('#create'),document.querySelector('#create-button'),
+      document.querySelector('#error'),()=>directedRequest(document.querySelector('#theme').value));
   </script>
   {% endblock %}
 </body>

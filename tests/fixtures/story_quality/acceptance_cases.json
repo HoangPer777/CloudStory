@@ -1,0 +1,23 @@
+{
+  "schema_version":"may-story/v2","status":"DRAFT_UNAPPROVED",
+  "title":"Chỗ ngồi của ba","theme":"Dành chỗ cho nhau","timeline_mode":"DUAL_TIMELINE",
+  "premise":"Mây muốn ba có chỗ ngồi ở vòng chung kết.","central_detail":"Chiếc ghế nhựa",
+  "summary":"Ngày nhỏ Mây giữ ghế cho ba. Khi lớn lên, cô thấy ba vẫn giữ chỗ cho mình.",
+  "panels":[
+    {"sequence":1,"timeline":"CHILDHOOD","age":8,"characters":["MAY","FATHER"],"location":"Sân nhà",
+     "setting":"Nắng sớm","action":"Mây đặt chiếc ghế tí hon sát vạch phấn.","emotion":"Nhướng mày","emotional_purpose":"Tò mò",
+     "dialogue":[{"speaker":"FATHER","text":"Vé coi đua xe bao nhiêu?"},{"speaker":"MAY","text":"Ba được ngồi miễn phí!"}],"narration":null,"in_scene_text":null},
+    {"sequence":2,"timeline":"CHILDHOOD","age":8,"characters":["MAY","FATHER"],"location":"Sân nhà",
+     "setting":"Nắng sớm","action":"Ba ngồi lọt thỏm trên ghế, Mây gắn biển giấy.","emotion":"Mím môi nhịn cười","emotional_purpose":"Vui",
+     "dialogue":[],"narration":null,"in_scene_text":"Ghế của ba"},
+    {"sequence":3,"timeline":"ADULTHOOD","age":25,"characters":["MAY"],"location":"Con hẻm",
+     "setting":"Chập tối","action":"Mây dắt xe về phía tiếng tivi.","emotion":"Nghiêng đầu","emotional_purpose":"Đổi thời gian",
+     "dialogue":[],"narration":"Mười bảy năm sau…","in_scene_text":null},
+    {"sequence":4,"timeline":"ADULTHOOD","age":25,"characters":["MAY","FATHER"],"location":"Sân nhà",
+     "setting":"Ánh đèn vàng","action":"Ba kéo ghế nhựa cạnh mình về phía Mây.","emotion":"Mắt Mây sáng lên","emotional_purpose":"Nhận ra",
+     "dialogue":[],"narration":null,"in_scene_text":null},
+    {"sequence":5,"timeline":"ADULTHOOD","age":25,"characters":["MAY","FATHER"],"location":"Sân nhà",
+     "setting":"Ánh đèn vàng","action":"Mây ngồi cạnh ba xem đua xe.","emotion":"Hai ba con cười","emotional_purpose":"Đổi vai",
+     "dialogue":[{"speaker":"MAY","text":"Vé bao nhiêu vậy ba?"},{"speaker":"FATHER","text":"Ghế này giữ cho con mà."}],"narration":null,"in_scene_text":null}
+  ]
+}

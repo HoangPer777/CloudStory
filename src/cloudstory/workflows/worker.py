@@ -14,40 +14,52 @@ from cloudstory.persistence.repository import Repository
 from cloudstory.workflows.activities import (
     advance_episode, process_generation_request, create_daily_story_request,
     create_daily_panel_request, finish_daily_episode, panel_batch_next_step,
+    advance_auto_episode, quarantine_auto_episode,
 )
+from cloudstory.workflows.auto import AutoEpisodeWorkflow
 from cloudstory.workflows.definitions import (
     EpisodeWorkflow, StoryGenerationWorkflow, PanelGenerationWorkflow,
     PanelBatchGenerationWorkflow, DailyGenerationWorkflow,
 )
 
 
+async def dispatch_once(client, settings, repo):
+    """Reservations commit before Temporal; stale candidate lists cannot defeat abandonment."""
+    for row in await asyncio.to_thread(repo.pending):
+        if not await asyncio.to_thread(repo.reserve_episode_dispatch, row['id'], row['workflow_id']):
+            continue
+        try:
+            await client.start_workflow(
+                AutoEpisodeWorkflow.run if row.get('auto_run') else EpisodeWorkflow.run,
+                str(row['id']), id=row['workflow_id'],
+                task_queue=settings.task_queue,
+                id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE)
+        except WorkflowAlreadyStartedError:
+            pass
+        await asyncio.to_thread(repo.delivered, row['id'], row['workflow_id'])
+    for request in await asyncio.to_thread(repo.pending_generation_requests):
+        if not await asyncio.to_thread(repo.reserve_generation_dispatch, request['id']):
+            continue
+        workflow_type = (
+            StoryGenerationWorkflow if request['kind'] == 'story' else
+            PanelBatchGenerationWorkflow if request['kind'] == 'panel_batch' else
+            PanelGenerationWorkflow
+        )
+        try:
+            await client.start_workflow(
+                workflow_type.run, str(request['id']), id=request['workflow_id'],
+                task_queue=settings.task_queue,
+                id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE)
+        except WorkflowAlreadyStartedError:
+            pass
+        await asyncio.to_thread(repo.mark_generation_delivered, request['id'])
+
+
 async def dispatch(client, settings):
     repo = Repository(settings.database_url)
     while True:
         try:
-            for row in await asyncio.to_thread(repo.pending):
-                try:
-                    await client.start_workflow(
-                        EpisodeWorkflow.run, str(row['id']), id=row['workflow_id'],
-                        task_queue=settings.task_queue,
-                        id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE)
-                except WorkflowAlreadyStartedError:
-                    pass
-                await asyncio.to_thread(repo.delivered, row['id'])
-            for request in await asyncio.to_thread(repo.pending_generation_requests):
-                workflow_type = (
-                    StoryGenerationWorkflow if request['kind'] == 'story' else
-                    PanelBatchGenerationWorkflow if request['kind'] == 'panel_batch' else
-                    PanelGenerationWorkflow
-                )
-                try:
-                    await client.start_workflow(
-                        workflow_type.run, str(request['id']), id=request['workflow_id'],
-                        task_queue=settings.task_queue,
-                        id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE)
-                except WorkflowAlreadyStartedError:
-                    pass
-                await asyncio.to_thread(repo.mark_generation_delivered, request['id'])
+            await dispatch_once(client, settings, repo)
         except Exception:
             print('Dispatch unavailable; durable pending records retained', flush=True)
         await asyncio.sleep(2)
@@ -77,9 +89,10 @@ async def main():
     with ThreadPoolExecutor(max_workers=4) as executor:
         async with Worker(client, task_queue=settings.task_queue,
                           workflows=[EpisodeWorkflow, StoryGenerationWorkflow, PanelGenerationWorkflow,
-                                     PanelBatchGenerationWorkflow, DailyGenerationWorkflow],
+                                      PanelBatchGenerationWorkflow, DailyGenerationWorkflow, AutoEpisodeWorkflow],
                           activities=[advance_episode, process_generation_request, create_daily_story_request,
-                                      create_daily_panel_request, finish_daily_episode, panel_batch_next_step],
+                                      create_daily_panel_request, finish_daily_episode, panel_batch_next_step,
+                                      advance_auto_episode, quarantine_auto_episode],
                           activity_executor=executor):
             await dispatch(client, settings)
 

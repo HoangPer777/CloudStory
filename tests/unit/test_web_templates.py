@@ -31,6 +31,17 @@ class WebTemplateTests(unittest.TestCase):
         self.assert_utf8_html(response)
         self.assertIn('Xưởng truyện của Mây', response.text)
 
+    def test_review_list_renders_unknown_episode(self):
+        episode = {
+            'id': '7a6b6674-6db0-45ec-b3b2-8286ab88d601', 'provider': 'mock',
+            'status': 'UNKNOWN', 'revision': 1, 'theme': 'Câu chuyện chưa rõ kết quả',
+        }
+        with patch.object(api_module.repo, 'list', return_value=[episode]):
+            response = self.client.get('/review', auth=self.auth)
+
+        self.assert_utf8_html(response)
+        self.assertIn('Câu chuyện chưa rõ kết quả', response.text)
+
     def test_episode_page_labels_cancelled_episode_in_vietnamese(self):
         episode_id = '7a6b6674-6db0-45ec-b3b2-8286ab88d601'
         episode = {

@@ -6,21 +6,132 @@ import sys
 import time
 import unittest
 import uuid
+from dataclasses import replace
 from datetime import timedelta
+from urllib.parse import urlsplit
 from fastapi.testclient import TestClient
 from temporalio.client import Client
 from temporalio.service import RPCError
 from cloudstory.api import app
 from cloudstory.config import Settings
-from cloudstory.persistence.repository import Repository
+from cloudstory.persistence.repository import Conflict, Repository
+from cloudstory.workflows.activities import pipeline_step, process_generation_request
+
+
+def require_mock_test_settings(settings):
+    db = urlsplit(settings.database_url)
+    if (db.hostname != 'foundation-test-db' or db.path != '/cloudstory_test'
+            or db.query or settings.live_enabled or settings.local_no_auth
+            or settings.media_root != '/tmp/cloudstory-test-media'
+            or settings.temporal_address != 'foundation-temporal:7233'
+            or os.environ.get('OPENROUTER_API_KEY')):
+        raise RuntimeError('Generation integration tests require isolated mock-only Compose settings')
+
+
+class DailyBaselineTests(unittest.TestCase):
+    """Drive repository steps without a dispatcher racing the test fixtures."""
+
+    def setUp(self):
+        self.settings = Settings.load()
+        require_mock_test_settings(self.settings)
+        self.repo = Repository(self.settings.database_url)
+
+    def approve(self, eid, kind):
+        row = self.repo.get(eid)
+        artifact = next(a for a in row['artifacts'] if a['kind'] == kind)
+        self.repo.approve(eid, kind, row['revision'], artifact['sha256'])
+
+    def test_daily_baseline_rejects_unsafe_settings(self):
+        for override in ({'live_enabled': True}, {'media_root': '/app/media'},
+                         {'database_url': 'postgresql://foundation-test-db/cloudstory_test_other'},
+                         {'temporal_address': 'other:7233'}):
+            with self.subTest(field=next(iter(override))), self.assertRaises(RuntimeError):
+                require_mock_test_settings(replace(self.settings, **override))
+
+    def test_daily_baseline_legacy_and_full_pipeline(self):
+        for mode, terminal in [('mock', 'MOCK_PREVIEW_COMPLETE'), ('pipeline_mock', 'COMPLETE')]:
+            with self.subTest(mode=mode):
+                key = 'baseline-' + uuid.uuid4().hex
+                eid = str(self.repo.create(key, key, mode, self.settings.canon_root)['id'])
+
+                def advance():
+                    if mode == 'mock':
+                        return self.repo.step(eid)
+                    return pipeline_step(eid, self.repo, self.settings)
+
+                self.assertEqual(advance(), 'AWAITING_STORY_APPROVAL')
+                self.approve(eid, 'story')
+                self.assertEqual(advance(), 'AWAITING_STORY_APPROVAL')
+                self.approve(eid, 'reference')
+                self.assertEqual(advance(), 'AWAITING_ANCHOR_APPROVAL')
+                self.approve(eid, 'anchor')
+                for _ in range(7):
+                    status = advance()
+                    if status == 'AWAITING_FINAL_APPROVAL':
+                        self.approve(eid, 'final')
+                    if status == terminal:
+                        break
+                self.assertEqual(status, terminal)
+                row = self.repo.get(eid)
+                kinds = {a['kind'] for a in row['artifacts']}
+                expected = {'story', 'reference', 'anchor', 'panel_02', 'panel_03', 'panel_04', 'panel_05'}
+                if mode == 'pipeline_mock':
+                    expected.update({'story_lineage', 'final', 'bundle'}, {f'render_{n:02d}' for n in range(1, 6)})
+                self.assertEqual(kinds, expected)
+                self.assertTrue(all(op['cost_usd'] == 0 for op in row['operations']))
+
+    def test_daily_baseline_batch_stops_at_raw(self):
+        day = 'batch-' + uuid.uuid4().hex
+        story = self.repo.create_daily_generation(day, self.settings.canon_root)
+        eid = story['episode_id']
+        self.assertEqual(process_generation_request(story['request_id']), 'COMPLETE')
+        self.approve(eid, 'story')
+        self.approve(eid, 'reference')
+        batch = self.repo.create_panel_batch_generation(eid, day)['request']['id']
+        for sequence in range(1, 6):
+            step = self.repo.panel_batch_next_step(batch)
+            self.assertEqual(step['phase'], 'GENERATE_PANEL')
+            self.assertEqual(step['request']['panel_sequence'], sequence)
+            self.assertEqual(process_generation_request(step['request']['id']), 'COMPLETE')
+            if sequence == 1:
+                self.assertEqual(self.repo.panel_batch_next_step(batch)['phase'], 'WAIT_FOR_ANCHOR_APPROVAL')
+                self.approve(eid, 'anchor')
+        self.assertEqual(self.repo.panel_batch_next_step(batch)['phase'], 'COMPLETE')
+        row = self.repo.get(eid)
+        self.assertEqual(row['status'], 'REVIEW_READY')
+        self.assertEqual({a['kind'] for a in row['artifacts']}, {
+            'story', 'story_lineage', 'reference', 'anchor', 'panel_02', 'panel_03', 'panel_04', 'panel_05'})
+
+    def test_daily_baseline_gate_and_missing_usage(self):
+        day = 'fixture-' + uuid.uuid4().hex
+        eid = self.repo.create_daily_generation(day, self.settings.canon_root)['episode_id']
+        self.assertEqual(pipeline_step(eid, self.repo, self.settings), 'AWAITING_STORY_APPROVAL')
+        row = self.repo.get(eid)
+        self.assertEqual(row['provider'], 'pipeline_mock')
+        with self.assertRaisesRegex(Conflict, 'hash mismatch'):
+            self.repo.approve(eid, 'story', row['revision'], '0' * 64)
+        self.approve(eid, 'reference')
+        with self.assertRaisesRegex(Conflict, 'Story and reference approval'):
+            self.repo.create_daily_panel_generation(day, eid, 1)
+        self.approve(eid, 'story')
+        self.assertEqual(pipeline_step(eid, self.repo, self.settings), 'AWAITING_ANCHOR_APPROVAL')
+        with self.assertRaisesRegex(Conflict, 'Anchor approval'):
+            self.repo.create_daily_panel_generation(day, eid, 2)
+        self.approve(eid, 'anchor')
+        for _ in range(3):
+            self.assertEqual(pipeline_step(eid, self.repo, self.settings), 'GENERATING_PANELS')
+        self.assertEqual(self.repo.pipeline_action(eid)['action'], 'panel_05')
+        status = self.repo.settle(eid, 'panel_05', {'panel_05': {'fixture': True}}, cost=None,
+                                  next_status='GENERATING_PANELS')
+        self.assertEqual(status, 'BLOCKED_COST')
+        self.assertEqual(self.repo.pipeline_action(eid), {'status': 'BLOCKED_COST'})
 
 
 class GenerationWorkflowIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.settings = Settings.load()
-        if '/cloudstory_test' not in cls.settings.database_url:
-            raise RuntimeError('Integration tests require the isolated test database')
+        require_mock_test_settings(cls.settings)
         cls.repo = Repository(cls.settings.database_url)
         cls.client = TestClient(app)
         cls.auth = ('owner', cls.settings.review_token)
@@ -93,8 +204,14 @@ class GenerationWorkflowIntegrationTests(unittest.TestCase):
                                                    'sha256': artifact['sha256']})
                 self.assertEqual(approval.status_code, 202, approval.text)
 
-        row = self.wait_for(eid, lambda item: item['status'] == 'REVIEW_READY')
+        row = self.wait_for(eid, lambda item: item['status'] == 'REVIEW_READY'
+                            and self.repo.generation_request(result.json()['request_id'])['status'] == 'COMPLETE')
         self.assertEqual(row['status'], 'REVIEW_READY')
+        request_status = self.client.get(f"/api/v1/requests/{result.json()['request_id']}", auth=self.auth)
+        self.assertEqual(request_status.status_code, 200)
+        self.assertEqual(request_status.json()['status'], 'COMPLETE')
+        self.assertEqual(request_status.json()['artifact_url'], f'/episodes/{eid}/artifacts/panel_05')
+        self.assertNotIn('error', request_status.json())
         self.assertEqual(len([a for a in row['artifacts'] if a['kind'] in
                               ('anchor', 'panel_02', 'panel_03', 'panel_04', 'panel_05')]), 5)
         operation_count = len(row['operations'])
@@ -105,6 +222,8 @@ class GenerationWorkflowIntegrationTests(unittest.TestCase):
         self.assertEqual(len(self.repo.get(eid)['operations']), operation_count)
 
     def test_daily_temporal_workflow_finishes_review_ready(self):
+        day = 'test-' + uuid.uuid4().hex
+
         async def run():
             client = await Client.connect(self.settings.temporal_address)
             handle = client.get_schedule_handle(self.schedule_id)
@@ -126,16 +245,31 @@ class GenerationWorkflowIntegrationTests(unittest.TestCase):
             self.assertEqual(calendar.minute[0].start, 0)
             self.assertEqual(schedule.schedule.spec.time_zone_name, 'Asia/Ho_Chi_Minh')
             self.assertEqual(schedule.schedule.policy.catchup_window.total_seconds(), 300)
-            day = 'test-' + uuid.uuid4().hex
             handle = await client.start_workflow(
                 'DailyGenerationWorkflow', day, id='test-daily-' + uuid.uuid4().hex,
                 task_queue=self.env['CLOUDSTORY_TASK_QUEUE'])
-            return await handle.result()
+            for _ in range(80):
+                rows = [r for r in await asyncio.to_thread(self.repo.list) if r['idempotency_key'] == 'daily:' + day]
+                if rows:
+                    break
+                await asyncio.sleep(.25)
+            self.assertEqual(len(rows), 1)
+            eid = str(rows[0]['id'])
+            for sequence, status, kinds in (
+                    (1, 'AWAITING_STORY_APPROVAL', ('story', 'reference')),
+                    (2, 'AWAITING_ANCHOR_APPROVAL', ('anchor',))):
+                row = await asyncio.to_thread(self.wait_for, eid, lambda item: item['status'] == status)
+                for kind in kinds:
+                    self.assertEqual(self.repo.daily_gate(day, eid, sequence), 'WAIT')
+                    artifact = next(a for a in row['artifacts'] if a['kind'] == kind)
+                    self.repo.approve(eid, kind, row['revision'], artifact['sha256'])
+            return await asyncio.wait_for(handle.result(), timeout=90)
         self.assertEqual(asyncio.run(run()), 'REVIEW_READY')
-        daily_rows = [row for row in self.repo.list() if row['theme'].startswith('Một khoảnh khắc đời thường nhỏ của Mây ·')]
-        self.assertTrue(daily_rows)
-        latest = daily_rows[0]
-        finished = self.repo.get(str(latest['id']))
+        daily_rows = [row for row in self.repo.list() if row['idempotency_key'] == 'daily:' + day]
+        self.assertEqual(len(daily_rows), 1)
+        finished = self.repo.get(str(daily_rows[0]['id']))
         self.assertEqual(finished['status'], 'REVIEW_READY')
+        self.assertEqual({a['kind'] for a in finished['approvals']}, {'story', 'reference', 'anchor'})
+        self.assertEqual(len(finished['operations']), 6)
         self.assertEqual(len([a for a in finished['artifacts'] if a['kind'] in
                               ('anchor', 'panel_02', 'panel_03', 'panel_04', 'panel_05')]), 5)

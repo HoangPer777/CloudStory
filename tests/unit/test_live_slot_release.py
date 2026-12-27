@@ -105,6 +105,13 @@ class LiveSlotReleaseTests(unittest.TestCase):
         self.assertEqual(connection.slot_episode, EPISODE_ID)
         self.assertFalse(any(query.startswith('DELETE FROM live_experiment_slot') for query, _ in connection.queries))
 
+    def test_release_refuses_reserved_generation_request(self):
+        connection = FakeConnection(request={'id': 'reserved-before-temporal-start'})
+        with patch.object(repository_module, 'connect', return_value=connection):
+            with self.assertRaisesRegex(Conflict, 'unresolved outcome'):
+                Repository('postgresql://unused').release_live_slot(EPISODE_ID, 'Abandon')
+        self.assertEqual(connection.slot_episode, EPISODE_ID)
+
     def test_release_requires_episode_to_own_slot(self):
         connection = FakeConnection(slot_episode='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
         with patch.object(repository_module, 'connect', return_value=connection):
