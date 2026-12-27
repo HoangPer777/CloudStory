@@ -1,4 +1,4 @@
-"""Versioned prompts constrained to the approved child-only preview slice."""
+"""Legacy V1 prompts and version-aware production panel dispatch."""
 
 from __future__ import annotations
 
@@ -100,6 +100,16 @@ def build_story_user_prompt(theme: str) -> str:
 
 def prompt_sha256(prompt: str) -> str:
     return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+
+
+def episode_panel_prompt(story, number, *, bubbles=False, direction=None, pack=None, corrections=()):
+    if story['schema_version'] == 'may-story/v2':
+        from .panel_prompt import illustrate
+        return illustrate(story, number, bubbles=bubbles, direction=direction, pack=pack,
+                          corrections=corrections)
+    return build_panel_image_prompt(story['title'], story['panels'][number-1],
+                                    story_theme=story.get('theme', ''), story_summary=story.get('summary', ''),
+                                    dialogue_in_image=bubbles)
 
 
 def build_panel_image_prompt(

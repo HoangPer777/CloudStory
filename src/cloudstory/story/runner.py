@@ -19,7 +19,7 @@ from cloudstory.story.contracts import ContractError, StoryDraft, decode_story_r
 from cloudstory.story.prompts import (
     STORY_PROMPT_VERSION,
     STORY_SYSTEM_PROMPT,
-    build_panel_image_prompt,
+    episode_panel_prompt,
     build_story_user_prompt,
     prompt_sha256,
 )
@@ -68,9 +68,17 @@ def _write_preview(run_dir, story, state):
     lines = [f"# {story.title}", "", "PREVIEW — chưa duyệt xuất bản; không phải canon mới.",
              "", f"Story SHA-256: `{story.content_sha256}`", "", story.summary]
     for panel in story.panels:
-        lines += ["", f"## Panel {panel.sequence}", panel.setting, panel.action,
-                  f"Biểu cảm: {panel.emotion}; góc máy: {panel.camera}"]
+        lines += ["", f"## Panel {panel.sequence} · Mây {panel.age}", panel.setting, panel.action,
+                  f"Biểu cảm: {panel.emotion}"]
+        if story.schema_version == 'may-story/v2':
+            lines.append(panel.emotional_purpose)
+            if panel.narration:
+                lines.append(f"Lời dẫn: {panel.narration}")
+        else:
+            lines.append(f"Góc máy: {panel.camera}")
         lines += [f"- {line.speaker}: {line.text}" for line in panel.dialogue]
+        if getattr(panel, 'in_scene_text', None):
+            lines.append(f"Chữ trên vật: {panel.in_scene_text}")
         name = f"panel_{panel.sequence:02d}.png"
         if (run_dir / name).exists():
             lines += [f"![Panel {panel.sequence}]({name})"]
@@ -135,11 +143,19 @@ def _save_state(run_dir: Path, state: dict[str, Any]) -> None:
     os.replace(replacement, path)
 
 
-def create_story(run_dir: Path, theme: str, client: OpenRouterClient | None = None) -> str:
+def create_story(run_dir: Path, theme: str, client: OpenRouterClient | None = None, *,
+                 creative_mode=None, canon_root=Path('docs')) -> str:
     if client is None:
         raise WorkflowError("Live blocked: verified per-request cost bound is not implemented; no request sent")
     if run_dir.exists():
         raise WorkflowError("Run directory already exists; a new approved run path is required")
+    system, prompt, version = STORY_SYSTEM_PROMPT, build_story_user_prompt(theme), STORY_PROMPT_VERSION
+    if creative_mode:
+        from .context_builder import creative_scope, load_sources
+        from .story_writer import writer_request
+        snapshot = creative_scope(creative_mode)
+        system, prompt = writer_request({'snapshot': snapshot, 'sources': load_sources(canon_root)}, theme)
+        version = snapshot['writer']
     run_dir.mkdir(parents=True)
     state: dict[str, Any] = {
         "schema_version": "may-preview-run/v1",
@@ -152,9 +168,8 @@ def create_story(run_dir: Path, theme: str, client: OpenRouterClient | None = No
         "created_at": _now(),
     }
     _save_state(run_dir, state)
-    prompt = build_story_user_prompt(theme)
     try:
-        result = (client or OpenRouterClient()).generate_story(STORY_SYSTEM_PROMPT, prompt)
+        result = client.generate_story(system, prompt)
         state["text_cost_usd"] = result.cost_usd
         state["text_request_id"] = result.request_id
         state["text_model"] = TEXT_MODEL
@@ -169,7 +184,7 @@ def create_story(run_dir: Path, theme: str, client: OpenRouterClient | None = No
         _save_state(run_dir, state)
         _write_usage(run_dir, state)
         try:
-            story = decode_story_response(result.content)
+            story = decode_story_response(result.content, creative_mode=creative_mode)
         except ContractError:
             state["text_attempt"] = "INVALID_RESPONSE"
             state["status"] = "INVALID_RESPONSE"
@@ -180,10 +195,10 @@ def create_story(run_dir: Path, theme: str, client: OpenRouterClient | None = No
         story_data = story.to_dict()
         story_hash = story.content_sha256
         _write_json_new(run_dir / "story.json", story_data)
-        prompt_hash = prompt_sha256(STORY_SYSTEM_PROMPT + "\n" + prompt)
+        prompt_hash = prompt_sha256(system + "\n" + prompt)
         _write_json_new(run_dir / "manifest.json", {
             "story_sha256": story_hash,
-            "prompt_version": STORY_PROMPT_VERSION,
+            "prompt_version": version,
             "prompt_sha256": prompt_hash,
             "text_model": TEXT_MODEL,
             "image_model": IMAGE_MODEL,
@@ -344,11 +359,7 @@ def generate_anchor(run_dir: Path, reference_path: Path, client: OpenRouterClien
     state["image_attempts"]["1"] = "IN_FLIGHT"
     _save_state(run_dir, state)
     try:
-        panel = story.panels[0]
-        prompt = build_panel_image_prompt(story.title, {
-            "setting": panel.setting, "action": panel.action, "emotion": panel.emotion,
-            "camera": panel.camera, "image_prompt": panel.image_prompt,
-        }, story_theme=story.theme, story_summary=story.summary)
+        prompt = episode_panel_prompt(story.to_dict(), 1)
         result = (client or OpenRouterClient()).generate_panel(prompt, reference_path)
         _record_image_result(run_dir, state, manifest, 1, result, prompt)
         history = state.get("image_attempt_history", [])
@@ -449,11 +460,7 @@ def generate_remaining(run_dir: Path, reference_path: Path, client: OpenRouterCl
         if (run_dir / f"panel_{sequence:02d}.png").exists():
             raise WorkflowError("Existing artifact without checkpoint; manual reconciliation required")
         _ensure_budget_allows_request(state)
-        panel = story.panels[sequence - 1]
-        prompt = build_panel_image_prompt(story.title, {
-            "setting": panel.setting, "action": panel.action, "emotion": panel.emotion,
-            "camera": panel.camera, "image_prompt": panel.image_prompt,
-        }, story_theme=story.theme, story_summary=story.summary)
+        prompt = episode_panel_prompt(story.to_dict(), sequence)
         state["image_attempts"][str(sequence)] = "IN_FLIGHT"
         _save_state(run_dir, state)
         try:
@@ -535,6 +542,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     create = sub.add_parser("create-story")
     create.add_argument("--theme", default="")
+    create.add_argument("--creative-mode", choices=('AUTO', 'CHILDHOOD', 'ADULTHOOD', 'DUAL_TIMELINE'))
+    create.add_argument("--canon-root", type=Path, default=Path('docs'))
     create.add_argument("--run-dir", type=Path, default=RUN_DIRECTORY)
     create.add_argument("--live", action="store_true", help="Owner-authorized live call relying on the externally configured key limit")
     approve = sub.add_parser("approve-story")
@@ -569,7 +578,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "create-story":
             client = OpenRouterClient(live=True) if args.live else None
-            story_hash = create_story(args.run_dir, args.theme, client)
+            story_hash = create_story(args.run_dir, args.theme, client,
+                                      creative_mode=args.creative_mode, canon_root=args.canon_root)
             print(f"Story draft saved. SHA-256: {story_hash}")
             print("Review story.json, then run approve-story with this exact hash before any image request.")
         elif args.command == "approve-story":

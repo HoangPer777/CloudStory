@@ -1,7 +1,7 @@
 """Build a series snapshot inside the caller's transaction; no provider filtering."""
-from cloudstory.persistence.repository import Conflict, digest
 from psycopg.types.json import Jsonb
-from cloudstory.persistence.repository import theme_key
+
+from cloudstory.persistence.repository import Conflict, digest, theme_key
 
 
 def motif_matches(memory, candidate):
@@ -44,3 +44,39 @@ def freeze(conn, eid, revision, series, policy):
     conn.execute('INSERT INTO l2_runs VALUES (%s,%s,%s,%s,%s,%s)',
                  (eid, revision, series, policy, Jsonb(data), digest(data)))
     return data
+
+
+def writing_memory(data):
+    """Only explicitly confirmed facts may be used as facts. Mock briefs stay separate."""
+    facts = sorted((row for row in data['facts'] if row['actor'] == 'owner'),
+                   key=lambda row: row['id'], reverse=True)
+    recent = sorted(data['draft_warnings'] + data['published'], key=lambda row: row['id'], reverse=True)
+    return {
+        'facts_confirmed_by_owner': [row['payload'] for row in facts[:40]],
+        'history_confirmed': data['history_confirmed'],
+        'avoid_repeating_only': [
+            {key: row['payload'][key] for key in ('title', 'pattern', 'motif', 'timeline', 'hook', 'prop', 'payoff')
+             if key in row['payload']} for row in recent[:12]],
+    }
+
+
+def record_reader(conn, eid, revision, final, lineage, direction):
+    """An internal reading copy is neither publication nor approval of evolving canon."""
+    from cloudstory.evaluation.auto_policy import CANARY_SERIES
+
+    from .series_pack import SERIES
+    live = final['provider'] == 'live'
+    series = CANARY_SERIES if live else SERIES
+    if not conn.execute('SELECT 1 FROM l2_runs WHERE episode_id=%s AND revision=%s AND series=%s',
+                        (eid, revision, series)).fetchone():
+        raise Conflict('Reader does not belong to this series')
+    story = final['story']
+    payload = {'title': story['title'], 'motif': story['central_detail'], 'timeline': story['timeline_mode'],
+               'pattern': lineage['selection']['pattern'], 'publication': 'NOT_PUBLISHED',
+               'scenes': [{'sequence': p['sequence'], 'age': p['age'], 'place': d['place'],
+                           'characters': p['characters'], 'props': d['props'], 'action': p['action']}
+                          for p, d in zip(story['panels'], direction['scenes'])]}
+    conn.execute("""INSERT INTO l2_memory(series,item_key,kind,payload,source,actor)
+                    VALUES (%s,%s,'DRAFT',%s,%s,%s)""",
+                 (series, f'reader:{eid}:{revision}', Jsonb(payload), digest(final),
+                  'policy:live-reader' if live else 'policy:mock-reader'))
