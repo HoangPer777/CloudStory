@@ -82,6 +82,8 @@ services:
       - ./src:/app/src:ro
       - ./docs/Cot_truyen.md:/app/canon/Cot_truyen.md:ro
       - ./docs/story_style.md:/app/canon/story_style.md:ro
+      - ./docs/prompts/may/v1:/app/canon/prompts/may/v1:ro
+      - ./assets/references/may-family/v1:/app/canon/may-family:ro
       - foundation-media:/app/media:ro
     environment: &foundation-runtime
       CLOUDSTORY_DATABASE_URL: postgresql://cloudstory_app:${CLOUDSTORY_DB_PASSWORD:?Set CLOUDSTORY_DB_PASSWORD in .env}@foundation-db:5432/cloudstory
@@ -102,12 +104,12 @@ services:
     environment:
       <<: *foundation-runtime
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY-}
-      CLOUDSTORY_OPENROUTER_API_KEY_SHA256: ${CLOUDSTORY_OPENROUTER_API_KEY_SHA256-}
-      CLOUDSTORY_REQUIRE_OPENROUTER_KEY_FINGERPRINT: "1"
     volumes:
       - ./src:/app/src:ro
       - ./docs/Cot_truyen.md:/app/canon/Cot_truyen.md:ro
       - ./docs/story_style.md:/app/canon/story_style.md:ro
+      - ./docs/prompts/may/v1:/app/canon/prompts/may/v1:ro
+      - ./assets/references/may-family/v1:/app/canon/may-family:ro
       - ./assets/references/may-character-sheet.png:/app/references/may-character-sheet.png:ro
       - ./assets/fonts:/app/fonts:ro
       - foundation-media:/app/media
@@ -160,8 +162,11 @@ services:
     volumes:
       - ./src:/app/src:ro
       - ./tests:/app/tests:ro
+      - ./migrations:/app/migrations:ro
       - ./docs/Cot_truyen.md:/app/canon/Cot_truyen.md:ro
       - ./docs/story_style.md:/app/canon/story_style.md:ro
+      - ./docs/prompts/may/v1:/app/canon/prompts/may/v1:ro
+      - ./assets/references/may-family/v1:/app/canon/may-family:ro
       - ./assets/references/may-character-sheet.png:/app/references/may-character-sheet.png:ro
       - ./assets/fonts:/app/fonts:ro
     depends_on:
