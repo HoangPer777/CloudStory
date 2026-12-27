@@ -13,6 +13,17 @@ from cloudstory.persistence.repository import Conflict
 
 
 class ImageDialogueApiTests(unittest.TestCase):
+    def test_creative_mode_is_explicit_and_validated(self):
+        from pydantic import ValidationError
+        self.assertIsNone(api_module.GenerateStory(theme='Mây').creative_mode)
+        with self.assertRaises(ValidationError):
+            api_module.GenerateStory(theme='Mây', writer_vision=True)
+        body = api_module.GenerateStory(theme='Mây', creative_mode='AUTO', writer_vision=True, panel_references=True)
+        with patch.object(api_module.repo, 'create_generation_story', return_value={'id':'offline'}) as create, \
+             patch.object(api_module.repo, 'story_generation_request',
+                          return_value=dict(id='test', workflow_id='test', status='PENDING')):
+            api_module.generate_story(body, 'test')
+        self.assertEqual(create.call_args.kwargs, dict(creative_mode='AUTO', writer_vision=True, panel_references=True))
     def setUp(self):
         self.eid = 'fc96c6de-b492-4d2e-b102-7461acd3b56d'
         self.url = f'/api/v1/episodes/{self.eid}/image-dialogue-fork'

@@ -42,35 +42,23 @@ class OpenRouterSecretTests(unittest.TestCase):
 
         self.assertNotIn("sensitive path detail", str(caught.exception))
 
-    def test_live_worker_requires_a_project_key_fingerprint(self):
+    def test_live_worker_derives_account_from_key_alone(self):
+        from cloudstory.config import Settings
         with patch.dict(os.environ, {
             "OPENROUTER_API_KEY": "unit-secret-key",
-            "CLOUDSTORY_REQUIRE_OPENROUTER_KEY_FINGERPRINT": "1",
-        }, clear=True):
-            with self.assertRaisesRegex(OpenRouterError, "does not match the verified project .env key") as caught:
-                OpenRouterClient(live=True)
-
-        self.assertNotIn("unit-secret-key", str(caught.exception))
-
-    def test_live_worker_blocks_key_that_differs_from_project_fingerprint(self):
-        with patch.dict(os.environ, {
-            "OPENROUTER_API_KEY": "stale-unit-key",
-            "CLOUDSTORY_REQUIRE_OPENROUTER_KEY_FINGERPRINT": "1",
-            "CLOUDSTORY_OPENROUTER_API_KEY_SHA256": hashlib.sha256(b"project-unit-key").hexdigest(),
-        }, clear=True):
-            with self.assertRaisesRegex(OpenRouterError, "does not match the verified project .env key"):
-                OpenRouterClient(live=True)
-
-    def test_live_worker_accepts_matching_project_key_fingerprint(self):
-        key = "project-unit-key"
-        with patch.dict(os.environ, {
-            "OPENROUTER_API_KEY": key,
-            "CLOUDSTORY_REQUIRE_OPENROUTER_KEY_FINGERPRINT": "1",
-            "CLOUDSTORY_OPENROUTER_API_KEY_SHA256": hashlib.sha256(key.encode()).hexdigest(),
+            "CLOUDSTORY_DATABASE_URL": "postgresql://test",
+            "CLOUDSTORY_REVIEW_TOKEN": "x" * 32,
         }, clear=True):
             client = OpenRouterClient(live=True)
+            self.assertEqual(client.account_fingerprint, Settings.load().openrouter_key_fingerprint)
+            self.assertEqual(client.account_fingerprint, hashlib.sha256(b"unit-secret-key").hexdigest())
 
-        self.assertEqual(client._api_key, key)
+    def test_rotated_key_cannot_use_old_grant(self):
+        old = OpenRouterClient(api_key="old-unit-key", live=True)
+        new = OpenRouterClient(api_key="new-unit-key", live=True)
+        with self.assertRaises(OpenRouterError) as caught:
+            new.verify_fingerprint(old.account_fingerprint)
+        self.assertEqual(caught.exception.config_code, "AUTO_KEY_FINGERPRINT_MISMATCH")
 
     def test_boundary_verification_cannot_be_bypassed_by_unsetting_worker_flag(self):
         with patch.dict(os.environ, {}, clear=True):

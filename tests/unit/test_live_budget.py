@@ -15,6 +15,17 @@ from cloudstory.providers.openrouter import OpenRouterClient
 
 
 class LiveBudgetTests(unittest.TestCase):
+    def test_new_month_limit_still_obeys_episode_limit_and_unknown_hold(self):
+        from cloudstory.evaluation.auto_policy import AUTO_MONTH_STOP_USD
+        self.assertEqual(account_reservation('0', '.50', '.50', AUTO_MONTH_STOP_USD), Decimal('.50'))
+        self.assertEqual(account_reservation('.49', '.50', '.50', AUTO_MONTH_STOP_USD), Decimal('.01'))
+        self.assertEqual(account_reservation('0', '.50', '.99', AUTO_MONTH_STOP_USD), Decimal('.01'))
+        for spent, unknown in [('1.00', False), ('.50', True)]:
+            with self.assertRaises(ValueError):
+                account_reservation('0', '.50', spent, AUTO_MONTH_STOP_USD, unresolved=unknown)
+        with self.assertRaises(ValueError):
+            stop_threshold(AUTO_MONTH_STOP_USD, MODE)
+
     def test_auto_reservation_respects_account_carryover(self):
         self.assertEqual(account_reservation('0', '.5', '.17', '.5'), Decimal('.33'))
         self.assertEqual(account_reservation('.45', '.5', '.17', '.5'), Decimal('.05'))
@@ -35,7 +46,9 @@ class LiveBudgetTests(unittest.TestCase):
         self.assertEqual(payload['messages'][0], {'role': 'system', 'content': 'complete system prompt'})
         self.assertEqual(payload['messages'][1], {'role': 'user', 'content': 'five scene request'})
         self.assertFalse(payload['provider']['allow_fallbacks'])
-        self.assertEqual(payload['model'], 'openai/gpt-6-luna')
+        self.assertEqual(payload['model'], 'openai/gpt-6.1-terra')
+        self.assertEqual(payload['reasoning'], {'effort': 'medium'})
+        self.assertNotIn('temperature', payload)
 
     def test_stop_mode_is_explicit_and_bounded(self):
         self.assertEqual(stop_threshold('.5', MODE), Decimal('.5'))

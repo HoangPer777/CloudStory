@@ -1,0 +1,22 @@
+[
+  {"id":"Q01","baseline":"v2.1","mode":"CHILDHOOD","theme":"Mây muốn nghe thử tiếng của một cái bóng."},
+  {"id":"Q02","baseline":"chatgpt","mode":"ADULTHOOD","theme":"Mây phơi chiếc áo cuối cùng trong phòng trọ thì mưa tạnh."},
+  {"id":"Q03","baseline":"chatgpt","mode":"CHILDHOOD","theme":"Mây nghi ngờ cái quạt trong nhà thiên vị ba."},
+  {"id":"Q04","baseline":"v2.1","mode":"AUTO","theme":"Một trái ổi chín ở ngay ranh giữa nắng và râm."},
+  {"id":"Q05","baseline":"v2.1","mode":"DUAL_TIMELINE","theme":"Cùng một bậc thềm, hai lần Mây phải lấy đà."},
+  {"id":"Q06","baseline":"chatgpt","mode":"AUTO","theme":"Một lần cả nhà chơi trò không được cười."},
+  {"id":"Q07","baseline":"v2.1","mode":"ADULTHOOD","theme":"Mây tập nói một câu rất ngắn trước khi gọi điện về nhà."},
+  {"id":"Q08","baseline":"chatgpt","mode":"DUAL_TIMELINE","theme":"Mây nghe một tiếng rao hai lần, cách nhau mười bảy năm."},
+  {"id":"Q09","baseline":"chatgpt","mode":"AUTO","theme":"Cả nhà ăn dưa hấu. Một hạt cứ đi lạc."},
+  {"id":"Q10","baseline":"v2.1","mode":"AUTO","theme":"Không ai nhận mình là người để dành miếng cuối cùng."},
+  {"id":"Q11","baseline":"chatgpt","mode":"CHILDHOOD","theme":"Mây quyết định tổ chức sinh nhật cho khoảng sân."},
+  {"id":"Q12","baseline":"v2.1","mode":"CHILDHOOD","theme":"Mây thử gói một cơn gió đồng mang vào bếp."},
+  {"id":"Q13","baseline":"v2.1","mode":"AUTO","theme":"Mẹ có một cuộc hẹn với chiếc đài nhỏ."},
+  {"id":"Q14","baseline":"chatgpt","mode":"AUTO","theme":"Mây muốn biết ai là người mở cửa cho buổi sáng."},
+  {"id":"Q15","baseline":"chatgpt","mode":"ADULTHOOD","theme":"Mây nấu đúng một phần cơm nhưng lại lấy hai chiếc chén."},
+  {"id":"Q16","baseline":"v2.1","mode":"ADULTHOOD","theme":"Buổi tối ở thành phố, Mây có mười phút không nhìn vào màn hình."},
+  {"id":"Q17","baseline":"v2.1","mode":"DUAL_TIMELINE","theme":"Hai lần ngồi sau tay lái xe đạp, một lần thấy cả con đường."},
+  {"id":"Q18","baseline":"chatgpt","mode":"DUAL_TIMELINE","theme":"Khung cửa sổ đổi độ cao trong mắt Mây."},
+  {"id":"Q19","baseline":"v2.1","mode":"AUTO","theme":"Dép của ba luôn quay mũi ra ngõ, còn dép của Mây thì không."},
+  {"id":"Q20","baseline":"chatgpt","mode":"AUTO","theme":"Một câu chuyện vui có một cảnh hoàn toàn im lặng."}
+]

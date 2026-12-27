@@ -160,6 +160,22 @@ class ApprovalWorkflowTests(unittest.TestCase):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_creative_cli_uses_bibles_and_keeps_gates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = FakeClient()
+            fixture = Path(__file__).parents[1] / 'fixtures/story_quality/acceptance_cases.json'
+            client.text_content = fixture.read_text(encoding='utf-8')
+            run = Path(tmp) / 'creative'
+            story_hash = create_story(run, 'Gia đình', client, creative_mode='AUTO')
+            self.assertEqual(client.image_calls, 0)
+            approve_story(run, story_hash)
+            approve_reference(run, self.ref, hashlib.sha256(self.ref.read_bytes()).hexdigest())
+            generate_anchor(run, self.ref, client)
+            self.assertIn('CHILD views', client.image_prompt)
+            with self.assertRaises(WorkflowError):
+                generate_remaining(run, self.ref, client)
+            self.assertEqual(client.image_calls, 1)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

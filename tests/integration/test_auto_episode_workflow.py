@@ -9,22 +9,29 @@ import sys
 import time
 import unittest
 import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from hashlib import sha256
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from PIL import Image
 from temporalio import activity
-from temporalio.client import Client
 from temporalio.api.enums.v1 import EventType
+from temporalio.client import Client
 from temporalio.worker import Worker
+from test_generation_workflow import require_mock_test_settings
+
 from cloudstory.api import app
 from cloudstory.config import Settings
 from cloudstory.persistence.database import connect
 from cloudstory.persistence.repository import Repository
+from cloudstory.workflows.activities import (
+    advance_auto_episode,
+    quarantine_auto_episode,
+)
 from cloudstory.workflows.auto import AutoEpisodeWorkflow
-from cloudstory.workflows.activities import advance_auto_episode, quarantine_auto_episode
-from test_generation_workflow import require_mock_test_settings
 
 
 class AutoTemporalTests(unittest.TestCase):
@@ -120,6 +127,97 @@ class AutoTemporalTests(unittest.TestCase):
                 await asyncio.sleep(.05)
             self.fail('No acknowledged idle Temporal checkpoint before restart')
         return asyncio.run(stop())
+
+    def test_v2_worker_waits_for_owner_before_zip(self):
+        response = self.http.post('/api/v2/episodes/run', auth=self.auth,
+            headers={'Idempotency-Key': uuid4().hex}, json={
+                'theme': 'Temporal V2 ' + uuid4().hex, 'mode': 'mock', 'creative_mode':'ADULTHOOD',
+                'approval_mode': 'auto_until_final', 'stop_usd': '.5'})
+        self.assertEqual(response.status_code, 202, response.text)
+        eid = response.json()['episode_id']
+        row = self.wait(eid, lambda r: r['current_stage'] == 'OWNER_REVIEW')
+        self.assertEqual(row['status'], 'AWAITING_FINAL_APPROVAL')
+        self.assertIsNone(row['download_url'])
+        final = next(a for a in row['artifacts'] if a['kind']=='final')
+        self.assertTrue(all(p['age']==25 for p in final['content']['story']['panels']))
+        result = self.http.post(f'/api/v2/episodes/{eid}/approve-final', auth=self.auth,
+                                json={'revision':row['revision'], 'sha256':final['sha256']})
+        self.assertEqual(result.status_code, 202, result.text)
+        done = self.wait(eid, lambda r:r['status']=='COMPLETE')
+        self.assertEqual(done['panels_qc_complete'], 5)
+        self.assertEqual(self.http.get(done['download_url'], auth=self.auth).status_code, 200)
+
+    def test_v22_finishes_reader_then_dispatches_local_export_only(self):
+        request = {'approval_mode': 'auto_until_final', 'mode': 'mock', 'pipeline': '2.2',
+                   'theme': '', 'stop_usd': '.50'}
+        headers = {'Idempotency-Key': uuid4().hex}
+        response = self.http.post('/api/v2/episodes/run', auth=self.auth, headers=headers, json=request)
+        self.assertEqual(response.status_code, 202, response.text)
+        eid = response.json()['episode_id']
+        row = self.wait(eid, lambda r: r['current_stage'] == 'OWNER_REVIEW')
+        self.assertEqual(row['status'], 'AWAITING_FINAL_APPROVAL')
+        self.assertTrue(row['reader_ready'])
+        self.assertIsNone(row['download_url'])
+        self.assertEqual(row['panels_qc_complete'], 5)
+        self.assertEqual(row['reader_url'], response.json()['reader_url'])
+        pdf = self.http.get(row['reader_url'], auth=self.auth)
+        self.assertEqual(pdf.headers['content-type'], 'application/pdf')
+        self.assertEqual(pdf.content.count(b'/Type /Page '), 5)
+        self.assertEqual(self.http.get(f'/episodes/{eid}/artifacts/bundle', auth=self.auth).status_code, 404)
+        replay = self.http.post('/api/v2/episodes/run', auth=self.auth, headers=headers, json=request)
+        self.assertEqual(replay.json()['episode_id'], eid)
+        self.assertIsNone(replay.json()['download_url'])
+        monitor = self.http.get(response.json()['review_url'], auth=self.auth)
+        self.assertIn('Bản đọc đã sẵn sàng', monitor.text)
+        self.assertIn('id="reader-pdf"', monitor.text)
+        self.assertNotIn('Tải bộ ZIP', monitor.text)
+        pngs = []
+        streams = pdf.content.split(b'/Filter /FlateDecode /Length ')[1:]
+        self.assertEqual(len(streams), 5)
+        for n, part in enumerate(streams, 1):
+            page = self.http.get(f'/episodes/{eid}/artifacts/render_{n:02d}', auth=self.auth)
+            self.assertEqual(page.status_code, 200)
+            self.assertEqual(page.headers['content-type'], 'image/png')
+            length, encoded = part.split(b' >>\nstream\n', 1)
+            with Image.open(io.BytesIO(page.content)) as image:
+                self.assertEqual(image.size, (1024, 1536))
+                self.assertEqual(zlib.decompress(encoded[:int(length)]), image.convert('RGB').tobytes())
+            pngs.append(page.content)
+        self.assertEqual(len({sha256(data).digest() for data in pngs}), 5)
+
+        async def result():
+            client = await Client.connect(self.settings.temporal_address)
+            return await asyncio.wait_for(client.get_workflow_handle(row['workflow_id']).result(), timeout=15)
+
+        self.assertEqual(asyncio.run(result()), 'READER_READY')
+        with connect(self.repo.url) as c:
+            self.assertEqual(c.execute('SELECT count(*) AS n FROM l2_intents WHERE episode_id=%s',
+                                       (eid,)).fetchone()['n'], 13)
+        # A late owner approval should need neither the original grant nor a running writer.
+        owner_url = self.settings.database_url.replace('cloudstory_app:', 'cloudstory_owner:', 1)
+        with connect(owner_url) as c:
+            c.execute("UPDATE auto_episode_runs SET expires_at=clock_timestamp()-interval '1 hour' WHERE episode_id=%s",
+                      (eid,))
+        final = next(a for a in row['artifacts'] if a['kind'] == 'final')
+        approved = self.http.post(f'/api/v2/episodes/{eid}/approve-final', auth=self.auth,
+                                  json={'revision': 1, 'sha256': final['sha256']})
+        self.assertEqual(approved.status_code, 202, approved.text)
+        done = self.wait(eid, lambda r: r['status'] == 'COMPLETE')
+        self.assertEqual(done['workflow_id'], 'auto-reader-export-' + eid)
+        self.assertEqual({op['name'] for op in done['operations']} - {op['name'] for op in row['operations']},
+                         {'bundle'})
+        self.assertEqual(self.http.get(done['reader_url'], auth=self.auth).content, pdf.content)
+        download = self.http.get(done['download_url'], auth=self.auth)
+        self.assertEqual(download.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertEqual([archive.read(f'panel_{n:02d}.png') for n in range(1, 6)], pngs)
+            self.assertEqual(sha256(archive.read('manifest.json')).hexdigest(), final['sha256'])
+        with connect(self.repo.url) as c:
+            self.assertEqual(c.execute('SELECT count(*) AS n FROM l2_intents WHERE episode_id=%s',
+                                       (eid,)).fetchone()['n'], 13)
+            self.assertEqual(c.execute("SELECT count(*) AS n FROM l2_events WHERE episode_id=%s AND kind='GRANT'",
+                                       (eid,)).fetchone()['n'], 1)
 
     def test_one_post_survives_worker_restart_and_downloads_zip(self):
         eid = self.create()

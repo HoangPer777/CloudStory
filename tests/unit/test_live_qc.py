@@ -13,6 +13,86 @@ def report(stage='story', sequence=None):
 
 
 class LiveQcTests(unittest.TestCase):
+    def test_only_equivalent_ellipsis_is_accepted(self):
+        for text, ok in [('Mẹ...', True), ('Mẹ…', True), ('Mẹ....', False), ('Mẹ..', False),
+                         ('Mẹ. . .', False), ('Me...', False), ('Mẹ!', False), ('Mẹ…?', False)]:
+            with self.subTest(text=text):
+                value = {**report('panel', 1), 'schema_version': TEXT_VERSION,
+                         'transcriptions': [{'sequence': 1, 'text': text}]}
+                self.assertEqual(validate_qc(json.dumps(value), 'panel', 1, expected_dialogue={1: 'Mẹ…'})[1], ok)
+
+    def test_panel_schema_cannot_number_the_reference_as_another_scene(self):
+        for seq in (1, 4):
+            fields = qc_schema('panel', seq, creative=True, normalized=True, model_bubbles=True)['properties']
+            for key in ('evidence', 'transcriptions', 'targets'):
+                self.assertEqual(fields[key]['items']['properties']['sequence']['enum'], [seq])
+            self.assertEqual(fields['transcriptions']['minItems'], 1)
+            self.assertEqual(fields['transcriptions']['maxItems'], 1)
+            self.assertEqual(fields['targets']['maxItems'], 1)
+            prompt = qc_instruction('panel', seq, creative=True, normalized=True, model_bubbles=True)
+            self.assertIn(f'Only TARGET scene {seq}', prompt)
+            self.assertIn('exactly one transcription', prompt)
+            self.assertIn('không đưa vào defects', prompt)
+        final = qc_schema('final', creative=True, normalized=True, model_bubbles=True)['properties']
+        self.assertEqual(final['transcriptions']['maxItems'], 5)
+        self.assertEqual(final['transcriptions']['minItems'], 5)
+
+    def test_minor_cosmetic_guidance_is_visual_only_and_thresholds_still_apply(self):
+        from cloudstory.evaluation.story_quality import NORMALIZED, VISUAL
+        for stage in ('panel', 'final', 'story'):
+            instruction = qc_instruction(stage, creative=True, normalized=True)
+            self.assertEqual('không trừ lặp' in instruction, stage != 'story')
+        value = dict(report('panel', 1), schema_version=NORMALIZED, scores=dict.fromkeys(VISUAL, 9),
+                     reasons=dict.fromkeys(VISUAL, 'Evidence'), targets=[])
+        for axis, score, passed in [('identity',8.79,False), ('style',8.74,False), ('composition',8.8,True)]:
+            value['scores'] = {**dict.fromkeys(VISUAL,9), axis: score}
+            self.assertEqual(validate_qc(json.dumps(value), 'panel', 1, creative=True, normalized=True)[1], passed)
+
+    def test_bubble_layout_and_review_share_reading_order(self):
+        from cloudstory.story.panel_prompt import illustrate
+        from cloudstory.story.story_writer import mock_draft
+        order = 'top to bottom, left to right'
+        self.assertIn(order, illustrate(mock_draft('Test', 'AUTO'), 1, bubbles=True))
+        for creative in (True, False):
+            self.assertIn(order, qc_instruction('panel', 1, model_bubbles=True, creative=creative))
+
+    def test_order_mismatch_blocks_even_with_high_scores(self):
+        from cloudstory.evaluation.story_quality import NORMALIZED, VISUAL
+        may = 'Ủa, cuốn này không ai ăn nữa hả?'
+        mother, father = 'Mẹ no rồi. Con ăn đi.', 'Ba cũng no rồi.'
+        expected = {1: '\n'.join([may, mother, father])}
+        value = dict(report('panel', 1), schema_version=NORMALIZED, scores=dict.fromkeys(VISUAL, 9),
+                     reasons=dict.fromkeys(VISUAL, 'Evidence'), targets=[])
+        for text, code in [
+                (f'{father}\n{may}\nMẹ no rồi.\nCon ăn đi.', 'DIALOGUE_ORDER_MISMATCH'),
+                (expected[1].replace('cuốn', 'cuon'), 'DIALOGUE_TEXT_MISMATCH'),
+                (expected[1].replace('Con ăn', 'Con\năn'), None)]:
+            value['transcriptions'] = [{'sequence': 1, 'text': text}]
+            issues = []
+            _, passed = validate_qc(json.dumps(value), 'panel', 1, expected_dialogue=expected,
+                                    creative=True, normalized=True, dialogue_issues=issues)
+            self.assertEqual(passed, code is None)
+            self.assertEqual(issues, [{'sequence': 1, 'code': code}] if code else [])
+
+    def test_v21_weights_are_versioned_and_low_scores_require_targets(self):
+        from cloudstory.evaluation.story_quality import NORMALIZED, STORY, total_score
+        from cloudstory.evaluation.live_qc import CREATIVE_VERSION
+        scores = dict(zip(STORY, [8,9,9,9,9,9,8,7]))
+        old = dict(report(), schema_version=CREATIVE_VERSION, scores=scores)
+        self.assertEqual(total_score(old), 68)
+        self.assertFalse(validate_qc(json.dumps(old), 'story', creative=True)[1])
+        new = dict(old, schema_version=NORMALIZED, reasons=dict.fromkeys(STORY, 'Evidence'), targets=[])
+        def check():
+            return validate_qc(json.dumps(new), 'story', creative=True, normalized=True)[1]
+        self.assertRaises(ValueError, check)
+        new['targets'].append(dict(sequence=5, problem='Predictable', suggestion='Echo opening'))
+        self.assertEqual(total_score(new), 86)
+        self.assertTrue(check())
+        new['hard_fail'] = True
+        self.assertFalse(check())
+        new['scores']['dialogue'] = 11
+        self.assertRaises(ValueError, check)
+
     def test_model_bubbles_requires_observed_text_and_exact_accents_and_punctuation(self):
         text = 'Ước gì một ngày có thêm mười tiếng chơi!'
         value = {**report('panel', 1), 'schema_version': TEXT_VERSION,

@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 from unittest.mock import Mock, patch
@@ -8,20 +9,42 @@ os.environ.setdefault('CLOUDSTORY_REVIEW_TOKEN', 'test-only-review-token-at-leas
 from cloudstory import api
 from cloudstory.workflows.live import auto_pipeline_step
 from cloudstory.persistence.repository import Conflict
+from cloudstory.providers.openrouter import OpenRouterClient, OpenRouterError
 
 
 class PreflightTests(unittest.TestCase):
+    def test_qc_catalogue_is_public_and_rejects_incompatible_endpoints(self):
+        client = OpenRouterClient(api_key='unit-test')
+        model = 'google/gemini-2.5-flash-lite'
+        endpoint = dict(tag='google-ai-studio', model_id=model, status=0, max_completion_tokens=3000,
+                        supported_parameters=['max_tokens','response_format','temperature','structured_outputs'])
+        with patch('urllib.request.urlopen') as http:
+            read = http.return_value.__enter__.return_value.read
+            for change in ({}, {'tag':'openai'}, {'status':1}, {'supported_parameters':['temperature']},
+                           {'max_completion_tokens':1000}, {'model_id':'other'}):
+                read.return_value = json.dumps({'data': {'id':model, 'architecture':{'input_modalities':['image','text']},
+                                                         'endpoints':[{**endpoint, **change}]}}).encode()
+                if change:
+                    with self.assertRaises(OpenRouterError):
+                        client.verify_qc_endpoint()
+                else:
+                    client.verify_qc_endpoint()
+                    http.assert_called_once_with(f'https://openrouter.ai/api/v1/models/{model}/endpoints',
+                                                 timeout=10)
+            http.side_effect = TimeoutError
+            with self.assertRaises(OpenRouterError):
+                client.verify_qc_endpoint()
+
     def test_key_errors_never_call_network(self):
-        for expected, code in [('', 'MISSING'), ('0'*64, 'MISMATCH')]:
+        with patch.dict(os.environ, OPENROUTER_API_KEY=''), patch('pathlib.Path.read_text', side_effect=FileNotFoundError):
             repo = Mock()
             repo.auto_run.return_value = {'policy':{'context_sha256':'ctx'}, 'request':{'mode':'live'}}
             repo.get.return_value = {'revision':1}
             repo.context.return_value = {'sha256':'ctx'}
             repo.live_grant.return_value = None
-            with patch.dict(os.environ, OPENROUTER_API_KEY='fake', CLOUDSTORY_REQUIRE_OPENROUTER_KEY_FINGERPRINT='1',
-                            CLOUDSTORY_OPENROUTER_API_KEY_SHA256=expected), patch('urllib.request.urlopen') as http:
+            with patch('urllib.request.urlopen') as http:
                 auto_pipeline_step('test', repo, SimpleNamespace(live_enabled=True))
-                repo.live_block.assert_called_once_with('test','BLOCKED_CONFIG','AUTO_KEY_FINGERPRINT_'+code)
+                repo.live_block.assert_called_once_with('test','BLOCKED_CONFIG','AUTO_KEY_MISSING')
                 http.assert_not_called()
 
     def test_release_requires_explicit_verification(self):
