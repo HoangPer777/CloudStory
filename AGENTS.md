@@ -20,6 +20,7 @@
 - Chỉ sửa đúng allowlist. Với auth, API công khai, dữ liệu, dependency, hạ tầng hay tích hợp ngoài, cần scope/plan rõ và chỉ kiểm tra phần bị ảnh hưởng đã duyệt.
 - Chạy kiểm tra hẹp nhất được duyệt; không tự chạy full suite, build rộng, gọi API trả phí hay flow production. Khi lỗi mà cách sửa vượt scope, dừng và báo.
 - Không commit, push, amend hoặc sửa file ngoài scope.
+- Khi owner thực hiện commit, dùng Conventional Commits: `<type>(scope): mô tả ngắn` (ví dụ: `feat: add CloudStory application foundation`). Agent chỉ đề xuất message, không tự commit/push/amend.
 
 ## Báo cáo
 
