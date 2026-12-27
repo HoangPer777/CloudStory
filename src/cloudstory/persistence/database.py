@@ -48,6 +48,14 @@ def migrate():
         if not conn.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (name,)).fetchone():
             conn.execute((Path('/app/migrations') / name).read_text(encoding='utf-8'))
             conn.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (name,))
+        name = '010_auto_run_v2.sql'
+        if not conn.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (name,)).fetchone():
+            conn.execute((Path('/app/migrations') / name).read_text(encoding='utf-8'))
+            conn.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (name,))
+        name = '011_manual_panel_approvals.sql'
+        if not conn.execute('SELECT 1 FROM schema_migrations WHERE name=%s', (name,)).fetchone():
+            conn.execute((Path('/app/migrations') / name).read_text(encoding='utf-8'))
+            conn.execute('INSERT INTO schema_migrations(name) VALUES (%s)', (name,))
         conn.execute(sql.SQL('ALTER ROLE cloudstory_app PASSWORD {}').format(
             sql.Literal(os.environ['CLOUDSTORY_DB_PASSWORD'])))
         conn.execute('GRANT USAGE ON SCHEMA public TO cloudstory_app')
